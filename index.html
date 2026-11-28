@@ -3219,7 +3219,11 @@ async function quoteStatusNow(s) {
   // Ones running from before stop (efuSentPatch).
   const l = leadById(q0.leadId), est = s === "sent" && !inv;
   if (est) Object.assign(patch, efuSentPatch(q0, now));
+  // its estimate texts stop as soon as it's accepted, declined or not Sent anymore, so Settings stops listing them
+  // (elias, 2026-11-28: Janis was booked and still showed as getting them; the script also checks before each one)
+  if (!inv && s !== "sent") Object.assign(patch, etxStopPatch(q0, s === "accepted" ? "it was accepted" : s === "declined" ? "it was declined" : "it's not marked Sent"));
   await saveDoc("quotes", q0.id, patch, true); Object.assign(q0, patch);
+  if (patch.etx) { const live = S.quotes.find(x => x.id === q0.id); if (live) live.etx = patch.etx; }
   if (l && s !== "draft") {
     // a follow-up day saved before the CRM noted who set it keeps its owner (fuMine reads the newest line, and this one
     // used to set the day)
@@ -4217,7 +4221,7 @@ function etxNote(q) {
   const row = (txt, btns) => `<div class="row efu-note etx-note"><span class="note">${txt}</span>${btns || ""}</div>`;
   if (x && x.on) {
     if (x.stopped || x.done || !x.next) return row(`Estimate texts: ${esc(etxLine(live))}`, sent && x.stopped && !etxWhyNot(live) && etxReady() ? etxPick() : "");
-    if (!sent) return row("Estimate texts stop, since it isn't marked Sent.");
+    // Stop texts is there whatever the estimate's status (elias, 2026-11-28: "There's no way for me to stop them")
     return row(`Estimate texts on: ${esc(etxLine(live))}`, `<button class="btn sm" data-act="etx-off">Stop texts</button>`);
   }
   if (!sent) return "";
@@ -4243,10 +4247,24 @@ EXTRA_ACTS["etx-on"] = async (t) => {
   try { await etxSave(QD.id, { etx, etxNo: "" }); } catch (e) { if (t) t.disabled = false; return; }
   toast(`Estimate texts on. The first goes ${atText(plan[0])}.`, 6000);
 };
+// the change that stops an estimate's texts that are still lined up, or {} when none are
+function etxStopPatch(q, why) {
+  const x = etxLive(q).etx;
+  return x && x.on && x.next && !x.stopped && !x.done ? { etx: Object.assign({}, x, { next: "", stopped: why, stoppedAt: new Date().toISOString() }) } : {};
+}
 EXTRA_ACTS["etx-off"] = async (t) => {
-  if (!QD || !QD.id) return; const x = etxLive(QD).etx; if (!x) return; if (t) t.disabled = true;
-  try { await etxSave(QD.id, { etx: Object.assign({}, x, { next: "", stopped: "you stopped them", stoppedAt: new Date().toISOString() }) }); } catch (e) { if (t) t.disabled = false; return; }
+  if (!QD || !QD.id) return; const p = etxStopPatch(QD, "you stopped them"); if (!p.etx) return; if (t) t.disabled = true;
+  try { await etxSave(QD.id, p); } catch (e) { if (t) t.disabled = false; return; }
   toast("Estimate texts stopped.");
+};
+// Stop on a line of Settings > Follow-ups > Estimate texts, like Don't send on the appointment reminders (elias,
+// 2026-11-28: "make it so that I could take Janice and Jason off the estimate reminder")
+EXTRA_ACTS["etx-stop"] = async (t) => {
+  const q = S.quotes.find(x => x.id === t.dataset.id); if (!q || !canEditBlast()) return;
+  const p = etxStopPatch(q, "you stopped them"); if (!p.etx) return; t.disabled = true;
+  try { await etxSave(q.id, p); } catch (e) { t.disabled = false; return; }
+  toast(`Estimate texts stopped for ${quoteCust(q) || "estimate " + (q.number || "")}.`);
+  autoRedraw();
 };
 // ---------- FOLLOW-UPS ON GOOGLE CALENDAR (elias, 2026-10-25) ----------
 // "when I select a date I want to follow up with them, that it books it onto my calendar, my Google Calendar", in purple
@@ -8212,7 +8230,7 @@ function ibGo(id, leadId) {
 // with "Reply STOP to opt out." Blasts only send 8 AM to 8 PM Eastern (Florida's limits), and none in vacation mode.
 const TX_ON = () => STANDALONE && !!window.GIC;
 // 3: appointment reminders and re-clean texts (autotext.js). Texting works with 2; only the automatic texts need 3.
-const TEXT_SENDER_VERSION = 31, TEXT_SENDER_MIN = 2;
+const TEXT_SENDER_VERSION = 32, TEXT_SENDER_MIN = 2;
 const TX_STOP_LINE = "Reply STOP to opt out.";
 const TX_MAX = 1500; // characters in one text (Quo takes 1,600)
 S.texts = []; S.textBlasts = []; S.textRuns = {}; S.textSender = null; S.textOut = {}; S.textKey = null; S.textRulesOk = null;
@@ -9403,7 +9421,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     const doc = { kind: "text", phone: p, dir: dir, body: body, at: at, status: dir === "in" ? "received" : statusOf(m.status) || "sent", providerId: m.id, unread: dir === "in" && !first, via: "quo", leadId: "" };
     if (m.media && m.media.length) doc.media = m.media.length;
     const made = F.create("texts/q-" + m.id, doc);
-    if (made && dir === "in" && !first && ctx.news) ctx.news.push({ p: p, body: body, media: doc.media || 0 });
+    if (made && dir === "in" && !first && ctx.news) ctx.news.push({ p: p, body: body, media: doc.media || 0, at: at });
     // one sent from Quo that could be an invoice (it has a picture, or says so): looked up for the review request
     if (made && dir === "out" && !first && ctx.rv && (doc.media || /invoice/i.test(body))) ctx.rv.push({ p: p, id: m.id, at: at });
   }
@@ -9838,6 +9856,20 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     if (r !== true && r.failed) return stop("the text didn't go");
     set(Object.assign({ n: k, last: now.toISOString(), next: nx }, nx ? {} : { done: true }));
     return r !== true;
+  }
+
+  // a customer who texts back has their estimate texts stopped right away, so the CRM stops listing them (version 32;
+  // elias, 2026-11-28: "if they respond after any of those 5 estimate reminders get sent to them, it automatically
+  // takes them off the list"). etxOne still checks for a reply before each one.
+  function etxReplied(now, ctx) {
+    const news = ctx.news || []; if (!news.length) return;
+    for (const q0 of F.query("quotes", [["etx.next", "GREATER_THAN_OR_EQUAL", "2000-01-01"]], 50)) {
+      const x0 = q0.etx || {}; if (!x0.next || x0.stopped || x0.done || !q0.leadId) continue;
+      const l = F.get("leads/" + q0.leadId), ph = l ? phonesOf(l.phone) : [];
+      if (!news.some(n => ph.indexOf(n.p) >= 0 && String(n.at || "") > String(x0.on || ""))) continue;
+      const q = F.get("quotes/" + q0.id), x = q && q.etx; if (!x || !x.next || x.stopped || x.done) continue;
+      F.patch("quotes/" + q.id, { etx: Object.assign({}, x, { next: "", stopped: "they texted back", stoppedAt: now.toISOString() }) }, ["etx"], q._t);
+    }
   }
 
   // ---- Facebook leads (meta.js; version 19) ----
@@ -10854,6 +10886,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
       sendQueued(cfg, st, now, ctx);
       ctx.news = []; ctx.rv = [];
       sync(cfg, st, now, ctx);
+      try { etxReplied(now, ctx); } catch (e) { console.error("Estimate texts: " + e); }
       pushes(st, now, ctx);
       if (!st.backfilled) { backfill(cfg, st, now, ctx); if (st.backfilled) st.backfilledPn = cfg.pn; }
       pollDelivery(cfg, now);
@@ -11605,9 +11638,9 @@ function rvHTML(st, warn, prev) {
 // Estimate texts: the wording and days, and the estimates getting them now
 function etxHTML(st, warn, prev) {
   const e = AP.ETX.of(st), going = S.quotes.filter(q => q.etx && q.etx.next && !q.etx.stopped && !isInvoice(q)).sort((a, b) => String(a.etx.next).localeCompare(String(b.etx.next)));
-  const rows = going.slice(0, 8).map(q => `<div class="item static flow"><div class="main-col"><span class="t">${esc(quoteCust(q) || "Estimate " + q.number)} · Estimate ${esc(q.number || "")}</span><span class="s">${esc(etxLine(q))}</span></div></div>`).join("");
+  const rows = going.slice(0, 50).map(q => `<div class="item static flow"><div class="main-col"><span class="t">${esc(quoteCust(q) || "Estimate " + q.number)} · Estimate ${esc(q.number || "")}</span><span class="s">${esc(etxLine(q))}</span></div>${canEditBlast() ? `<button class="btn sm ghost" data-act="etx-stop" data-id="${esc(q.id)}">Stop</button>` : ""}</div>`).join("");
   return `<section class="panel" id="etx-panel"><div class="panel-h"><h2>Estimate texts</h2></div>
-    <p class="note">Off unless you start them on an estimate: once it's marked Sent, tap Start in 2 days, 5 days or 10 days for when the first one goes. Leave it alone and they get none. They go at 10 AM, on the days below when the first goes in 2 days; picking 5 or 10 moves them all later by the same amount (a Sunday moves to Monday). They stop by themselves when the customer texts back, the estimate is accepted or declined, a job or estimate is booked for them, they move on in the pipeline (Lost, Follow up and so on), they text STOP or you mark them do not contact. You can stop them on the estimate anytime. Vacation mode holds them. {first} is their first name. Your Start follow-ups calendar reminders are separate and work the same as before.</p>
+    <p class="note">Off unless you start them on an estimate: once it's marked Sent, tap Start in 2 days, 5 days or 10 days for when the first one goes. Leave it alone and they get none. They go at 10 AM, on the days below when the first goes in 2 days; picking 5 or 10 moves them all later by the same amount (a Sunday moves to Monday). They stop by themselves when the customer texts back, the estimate is accepted or declined, a job or estimate is booked for them, they move on in the pipeline (Lost, Follow up and so on), they text STOP or you mark them do not contact. You can stop them anytime with Stop below or Stop texts on the estimate. Vacation mode holds them. {first} is their first name. Your Start follow-ups calendar reminders are separate and work the same as before.</p>
     ${e.texts.map((t, i) => `<div class="tpl"><div class="row"><b>Text ${i + 1}</b><label class="row note" style="margin-left:auto">Day <input type="number" min="1" max="90" data-etxd="${i}" value="${esc(e.days[i])}" style="width:64px" aria-label="Text ${i + 1} day"></label></div><textarea data-etx="${i}" rows="3" aria-label="Estimate text ${i + 1}">${esc(t)}</textarea>${warn(t, ["{first}"])}${!t.trim() ? `<p class="note">Empty, so this one is skipped.</p>` : ""}</div>`).join("")}
     ${e.texts[0].trim() ? `<p class="note">Text 1, as Maria would get it:</p>${prev(AP.ETX.text(e.texts[0], { first: "Maria", sent: wallNow() }))}` : ""}
     <div class="sub-h">Getting them now${going.length ? ` · ${going.length}` : ""}</div>${rows ? `<div class="list">${rows}</div>` : `<p class="note">No estimates have them on right now.</p>`}</section>`;
