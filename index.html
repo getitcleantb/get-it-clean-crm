@@ -8254,7 +8254,7 @@ function ibGo(id, leadId) {
 // with "Reply STOP to opt out." Blasts only send 8 AM to 8 PM Eastern (Florida's limits), and none in vacation mode.
 const TX_ON = () => STANDALONE && !!window.GIC;
 // 3: appointment reminders and re-clean texts (autotext.js). Texting works with 2; only the automatic texts need 3.
-const TEXT_SENDER_VERSION = 32, TEXT_SENDER_MIN = 2;
+const TEXT_SENDER_VERSION = 33, TEXT_SENDER_MIN = 2;
 const TX_STOP_LINE = "Reply STOP to opt out.";
 const TX_MAX = 1500; // characters in one text (Quo takes 1,600)
 S.texts = []; S.textBlasts = []; S.textRuns = {}; S.textSender = null; S.textOut = {}; S.textKey = null; S.textRulesOk = null;
@@ -9689,8 +9689,9 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
   // (quotes: rvTap, rvTo, rvOff, rvHow; a tap at most 2 hours before the text, the box only opened at most 20 minutes). Once Quo says it was delivered, or it's still Sent
   // with nothing wrong 5 minutes on, the review request goes to the same number: once per number ever (its id is the
   // number), not when he asked them himself in the last 60 days, never to one that texted STOP or is marked do not
-  // contact, 8 AM to 8 PM (a later one waits for 9 the next morning), and only while its switch is on
-  // (settings/blast-autotext.review). What happened is written back on the invoice (rvDone, rvAt). Nothing is looked up
+  // contact, and only while its switch is on (settings/blast-autotext.review). Any time of day (version 33; elias,
+  // 2026-11-30: "If I send someone a invoice later at night, that means I'm comfortable with them getting the review
+  // link request."). What happened is written back on the invoice (rvDone, rvAt). Nothing is looked up
   // on a run with no such text waiting. Vacation mode doesn't hold it: he texted them himself a minute before.
   function rvMark(id, why, now) {
     for (let i = 0; i < 2; i++) { const q = F.get("quotes/" + id); if (!q) return; if (F.patch("quotes/" + id, { rvDone: why, rvAt: now.toISOString() }, ["rvDone", "rvAt"], q._t)) return; }
@@ -9713,6 +9714,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
   // "wait" (looked at again next minute), "sent", or anything else: done with this one
   function reviewOne(cfg, st, now, ctx, c, age, m, taken, env) {
     const MIN = 60000, k = pkey(c.p);
+    let fresh = false;
     if (!c.q) {
       // the invoice whose Send invoice was tapped for this number (the newest tap that isn't settled yet)
       // (the tap is saved from the phone, which may only get it out once the CRM is opened again: looked for every
@@ -9722,11 +9724,13 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
         .filter(x => x.docType === "INVOICE" && x.rvTap && !x.rvDone && Date.parse(x.rvTap) <= at + 2 * MIN && at - Date.parse(x.rvTap) <= (x.rvHow === "tap" ? 120 : 20) * MIN)
         .sort((a, b) => String(b.rvTap).localeCompare(String(a.rvTap)))[0];
       if (!q) return age < 30 * MIN ? "wait" : "drop";
-      c.q = q.id; c.l = q.leadId || "";
+      c.q = q.id; c.l = q.leadId || ""; fresh = true;
       if (q.rvOff) { rvMark(q.id, "skipped", now); return "drop"; }
     }
     // the text and its picture sent one after the other: one request
     if (taken[c.q]) return "drop"; taken[c.q] = true;
+    // settled on the invoice while this waited (asked by hand, or the tick taken off): nothing more
+    if (!fresh) { const q = F.get("quotes/" + c.q); if (!q || q.rvDone || q.rvOff) return "drop"; }
     if (!env.sw) env.sw = F.get("settings/blast-autotext") || {};
     if (env.sw.kind !== "autotext" || env.sw.review !== true) { rvMark(c.q, "off", now); return "drop"; }
     if (!c.ok) {
@@ -9739,8 +9743,6 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
       c.ok = true;
     }
     if (!st.backfilled || held(st, now, cfg) || limited(st, now)) return "wait";
-    if (m < 8 * 60 || m >= 20 * 60) { c.late = true; return "wait"; }
-    if (c.late && m < 9 * 60) return "wait";
     const done = (why) => { rvMark(c.q, why, now); return why; };
     if (isOff(ctx.out()[k])) return done("texted STOP");
     if (outWhy(ctx.out()[k]) === "review") return done("may have asked to stop");
@@ -11601,7 +11603,7 @@ function autoTopHTML() {
   const own = canEditBlast(), sv = S.textSender || {}, err = sv.autoError ? `<div class="banner warn">${esc(sv.autoError)}</div>` : "";
   const ready = !autoReady("reclean") ? `<p class="note">To send these by themselves, the texting script needs its new code first: Settings > Texting, steps 4 and 5. Until then they can't be turned on.</p>` : !autoReady("reminders") ? `<p class="note">Appointment reminders need the newest texting script code first: Settings > Texting, steps 4 and 5. Until then they can't be turned on.</p>` : !autoReady("review") ? `<p class="note">Review requests need the newest texting script code first: Settings > Texting, steps 4 and 5. Until then they can't be turned on.</p>` : "";
   return `<div class="panel-h"><h2>Automatic texts</h2></div>
-    <p class="note">These go out by themselves from your business number, between 8 AM and 8 PM (an 8 AM estimate booked the day before gets its reminder at 7 AM), only while they're on. Vacation mode at the top of Email & Texts stops reminders and re-clean texts too, along with every blast. ${own ? "Read the texts below first. Nothing goes out until you turn it on here." : "Only Elias can turn them on."}</p>
+    <p class="note">These go out by themselves from your business number, between 8 AM and 8 PM (an 8 AM estimate booked the day before gets its reminder at 7 AM, and a review request goes right after its invoice, whatever the time), only while they're on. Vacation mode at the top of Email & Texts stops reminders and re-clean texts too, along with every blast. ${own ? "Read the texts below first. Nothing goes out until you turn it on here." : "Only Elias can turn them on."}</p>
     ${autoSwitch("reminders", "Appointment reminders")}${autoSwitch("reclean", "Re-clean texts")}${autoSwitch("review", "Review requests")}${ready}${err}`;
 }
 function autoTopRefresh() { const el = $("#auto-top"); if (el && S.view === "settings" && S.setTab === "drips") el.innerHTML = autoTopHTML(); }
@@ -11651,7 +11653,7 @@ function rvHTML(st, warn, prev) {
   const who = (t) => { const l = t.leadId ? leadById(t.leadId) : null; return l ? leadName(l) : fmtPhone(t.phone); };
   const rows = sent.slice(0, 5).map(t => `<div class="item static flow"><div class="main-col"><span class="t">${esc(who(t))}</span><span class="s">${esc(fmtD(t.at, { weekday: "short", month: "short", day: "numeric" }))} · ${esc((TX_STATUS[t.status] || [t.status || ""])[0])}</span></div></div>`).join("");
   return `<section class="panel" id="rv-panel"><div class="panel-h"><h2>Review request after an invoice</h2></div>
-    <p class="note">When you text a customer their invoice with Send invoice and Quo shows it was delivered, this text goes to the same number a minute or two later. Each number is only ever asked once, and not at all if you already asked them yourself in the last 60 days, they texted STOP or they're marked do not contact. An invoice sent after 8 PM gets it at 9 the next morning. To leave one customer out, untick the box under Text invoice before you send.</p>
+    <p class="note">When you text a customer their invoice with Send invoice and Quo shows it was delivered, this text goes to the same number a minute or two later. Each number is only ever asked once, and not at all if you already asked them yourself in the last 60 days, they texted STOP or they're marked do not contact. It goes whatever the time, even late at night. To leave one customer out, untick the box under Text invoice before you send.</p>
     <div class="form"><label class="f">Your Google review link<input id="rv-link" type="url" inputmode="url" autocomplete="off" value="${esc(rv.link)}" placeholder="https://g.page/r/.../review" aria-label="Google review link"></label></div>
     ${rv.link && !link ? `<p class="note bad">That doesn't read as a link. It starts with https:// and has no spaces.</p>` : !link ? `<p class="note${on ? " bad" : ""}">${on ? "No link saved, so no review requests go out. " : ""}In your Google Business Profile, tap Ask for reviews and copy the link it gives you. Paste it here and save.</p>` : ""}
     <div class="tpl"><b>The text</b><textarea id="rv-text" rows="3" aria-label="Review request text">${esc(rv.text)}</textarea>${warn(rv.text, ["{link}", "{day}", "{first}"])}${!rv.text.trim() ? `<p class="note bad">Empty, so none go out.</p>` : !/\{link\}/.test(rv.text) ? `<p class="note">There's no {link} in it, so your review link isn't in the text.</p>` : ""}</div>
@@ -11914,6 +11916,10 @@ function tiTap(how) {
   const el = $("#ti-phone"), to = e164(el ? el.value : tiPhone(q, leadById(q.leadId)) || ""); if (!to) return;
   // (the tick or the number changed after the tap: the tap's own time stays, so the text sent then still matches)
   const now = new Date().toISOString(); if (how === "tap") { TI.how = "tap"; TI.tapAt = now; }
+  // Send invoice tapped again after the text went (2026-11-30, Chuck): the first tap in the last 2 hours to the same
+  // number stays, or the text sent after it would no longer match
+  const was = S.quotes.find(x => x.id === q.id) || q;
+  if (was.rvHow === "tap" && was.rvTap && !was.rvDone && was.rvTo === to && Date.now() - Date.parse(was.rvTap) < 2 * 3600000 && Date.parse(was.rvTap) < Date.parse(TI.tapAt || now)) { TI.how = "tap"; TI.tapAt = was.rvTap; }
   saveDoc("quotes", q.id, { rvTap: TI.tapAt || now, rvTo: to, rvOff: !!TI.rvOff, rvHow: TI.how || "open", rvDone: "", rvAt: "" }, true).catch(() => {});
 }
 function tiPaint() {
