@@ -426,6 +426,9 @@ table.t tr[data-open-lead]:hover td { background: var(--surface-2); }
 table.t td:first-child, table.t th:first-child { padding-left: 20px; }
 table.t td:last-child, table.t th:last-child { padding-right: 20px; }
 .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 11px 18px; border-radius: 10px; font-weight: 600; z-index: 90; box-shadow: 0 6px 20px rgba(0,0,0,.2); max-width: calc(100% - 32px); display: flex; align-items: center; gap: 14px; }
+.savebar { position: fixed; right: max(24px, env(safe-area-inset-right, 0px)); bottom: calc(24px + env(safe-area-inset-bottom, 0px)); z-index: 44; display: flex; align-items: center; gap: 12px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: 8px 8px 8px 16px; box-shadow: 0 6px 20px rgba(0,0,0,.18); font-weight: 600; }
+.savebar-space { height: 72px; }
+@media (max-width: 860px) { .savebar { left: max(16px, env(safe-area-inset-left, 0px)); right: max(16px, env(safe-area-inset-right, 0px)); justify-content: space-between; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); } }
 .toast-btn { border: 1px solid currentColor; background: transparent; color: inherit; font: inherit; padding: 6px 12px; border-radius: 8px; cursor: pointer; flex: none; }
 .only-narrow { display: none !important; }
 .sub-title { font-size: 13px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: -10px; }
@@ -5138,8 +5141,13 @@ VIEWS.settings = () => {
   return `${pageHead("Settings", "Your prices, drip messages, texts and connections", (S.setDirty ? `<span class="pill due">Unsaved changes</span>` : "") + (saveable ? `<button class="btn primary" data-act="save-settings">Save settings</button>` : ""))}
   ${noDbBanner()}
   <div class="seg wide" role="tablist" aria-label="Settings section">${SET_TABS.map(([k, t]) => `<button data-stab="${k}" aria-pressed="${tab === k}">${t}</button>`).join("")}</div>
-  ${body}`;
+  ${body}${S.setDirty && ["prices", "drips", "texts"].includes(tab) ? setSaveBar() : ""}`;
 };
+// Any box on Prices, Follow-ups or Text templates (not the ones with a Save of their own) is unsaved until Save, and
+// a Save bar stays at the bottom of the screen meanwhile (elias, 2026-11-29: he edited the estimate texts far down the
+// page, with Save only at the top, and "it doesn't save")
+const setFormEl = (el) => ["prices", "drips", "texts"].includes(S.setTab) && el.matches("input, textarea, select") && !el.matches("[type=search], [type=file]") && !!el.closest("#view") && !el.closest("#fb-form, .own-save") && !LIVE_IDS.has(el.id);
+const setSaveBar = () => `<div class="savebar-space" aria-hidden="true"></div><div class="savebar" id="set-savebar" role="region" aria-label="Unsaved changes"><span>Unsaved changes</span><button class="btn primary" data-act="save-settings">Save</button></div>`;
 function readSettingsForm() {
   const st = JSON.parse(JSON.stringify(S.setDraft || settings()));
   if (document.querySelector("#pb")) { const pb = []; document.querySelectorAll("#pb tbody tr").forEach(tr => { const g = k => tr.querySelector(`[data-pk="${k}"]`).value; pb.push({ name: g("name").trim(), unit: g("unit"), rate: Number(g("rate")) || 0, min: Number(g("min")) || 0 }); }); st.priceBook = pb; }
@@ -8629,9 +8637,9 @@ function tbHTML() {
   return `<div class="sh"><div class="sh-t"><h2 id="tb-h">${esc(TB.name || "New text blast")}</h2><span class="pill" id="tb-pill"></span></div><button class="x" data-close="1" aria-label="Close">×</button></div>
   <div class="sb stack">
     <label class="f">Name (only you see it)<input type="text" id="tb-name" value="${esc(TB.name)}" ${ro}></label>
-    <label class="f">The text<textarea id="tb-body" rows="5" maxlength="${TX_MAX}" ${ro || (live ? "disabled" : "")}>${esc(TB.body)}</textarea></label>
+    <label class="f">The text<textarea id="tb-body" rows="5" maxlength="${TX_MAX}" ${ro}>${esc(TB.body)}</textarea></label>
     ${!ro && !live ? `<div class="row">${tpls.length ? `<select id="tb-tpl" aria-label="Start from a template"><option value="">Start from a template…</option>${tpls.map((t, i) => `<option value="${i}">${esc(t.name)}</option>`).join("")}</select>` : ""}<button class="btn sm ghost" data-act="tb-save-tpl">Save as a template</button></div>` : ""}
-    <p class="note">{first} becomes their first name (or “there”), {place} the community or address. Only those two change for each person. “${esc(TX_STOP_LINE)}” goes at the end of every one.${live ? " It has started, so the text can't change now." : ""}</p>
+    <p class="note">{first} becomes their first name (or “there”), {place} the community or address. Only those two change for each person. “${esc(TX_STOP_LINE)}” goes at the end of every one.${live ? " It has started: a change you save goes in the texts still to go, not the ones already sent." : ""}</p>
     <div class="tm-msgs short"><div class="tm-b out"><div class="tm-txt" id="tb-prev"></div><div class="tm-meta" id="tb-parts"></div></div></div>
     <section class="panel flush"><div class="panel-h"><h2>Who gets it</h2><span class="pill" id="tb-count"></span></div>
       ${own && !live ? `<div class="pad row"><button class="btn sm" data-act="tb-quick" data-k="cust">Past customers</button><button class="btn sm" data-act="tb-quick" data-k="open">Open leads</button><button class="btn sm" data-act="tb-quick" data-k="lost">Lost leads</button><button class="btn sm" data-act="tb-quick" data-k="all">Everyone</button><button class="btn sm ghost" data-act="tb-quick" data-k="none">Clear</button></div>
@@ -8653,7 +8661,7 @@ function tbHTML() {
 function tbRead() {
   if (!TB || !$("#tb-name")) return;
   const v = (id) => { const el = $("#" + id); return el ? el.value : ""; };
-  TB.name = v("tb-name").trim(); if (!tbLive()) TB.body = v("tb-body");
+  TB.name = v("tb-name").trim(); TB.body = v("tb-body");
   TB.perHour = Math.max(1, Math.min(60, Math.round(+v("tb-rate") || 20))); TB.startDate = v("tb-date") || today(); TB.start = v("tb-start") || "10:00"; TB.end = v("tb-end") || "18:00";
   TB.days = [...document.querySelectorAll("[data-tb-day]")].filter(i => i.checked).map(i => +i.dataset.tbDay);
 }
@@ -8710,8 +8718,10 @@ async function tbSave(extra) {
   if (!isNew && !cur) { toast("This blast was deleted on another device."); return false; }
   if (cur && (cur.status === "stopped" || cur.status === "finished")) { toast(cur.status === "finished" ? "This blast has finished." : "This blast was stopped on another device."); return false; }
   const doc = { kind: "textblast", name: d.name, svc: d.svc || {}, perHour: d.perHour, start: d.start, end: d.end, days: d.days.slice().sort(), startDate: d.startDate, updatedAt: now };
-  // the text and who gets it are fixed once it starts (its progress is kept by number)
-  if (!cur || cur.status === "draft") { doc.body = d.body.replace(/\s+$/, ""); doc.recipients = tbRecipients([...TBP.pick]); }
+  // the text can change while it runs (elias, 2026-11-29: "a way to save the edited version or to update it whenever I
+  // feel like I need to"): the texts still to go use it. Who gets it is fixed once it starts (its progress is kept by number)
+  doc.body = d.body.replace(/\s+$/, "");
+  if (!cur || cur.status === "draft") doc.recipients = tbRecipients([...TBP.pick]);
   if (isNew) { doc.createdAt = now; doc.status = "draft"; }
   Object.assign(doc, extra || {});
   if (doc.status === "running" && !(cur && cur.startedAt)) doc.startedAt = now;
@@ -8828,7 +8838,7 @@ Object.assign(EXTRA_ACTS, {
     TB.svc = Object.assign({}, TB.svc || {}); if (next) TB.svc[k] = next; else delete TB.svc[k];
     S.dirty = true; tbRefresh();
   },
-  "tb-save": async () => { try { if (await tbSave()) toast(tbLive() ? "Saved. The next texts use these times." : "Saved. Nothing goes out until you tap Start."); } catch (e) {} },
+  "tb-save": async () => { try { if (await tbSave()) toast(tbLive() ? "Saved. The texts still to go use it." : "Saved. Nothing goes out until you tap Start."); } catch (e) {} },
   "tb-start": () => { if (vacOn()) { toast(VAC_BLOCK, 6000); return; } tbRead(); const bad = tbProblem(true); if (bad) { toast(bad, 6000); return; } TBP.confirm = "start"; tbRefresh(); },
   "tb-start-yes": async () => {
     if (vacOn()) { TBP.confirm = ""; toast(VAC_BLOCK, 6000); tbRefresh(); return; }
@@ -13858,7 +13868,7 @@ async function saveSettings() {
 document.addEventListener("click", (e) => { document.querySelectorAll("details.menu[open]").forEach(d => { if (!d.contains(e.target)) d.open = false; }); });
 // typing in a form inside the popup marks it unsaved, so a stray tap outside doesn't throw it away
 document.addEventListener("input", (e) => { const el = e.target; if (el.closest && el.closest("#modal") && el.matches("input:not([type=search]):not([type=file]), textarea, select") && !LIVE_IDS.has(el.id)) S.dirty = true;
-  if (S.view === "settings" && el.matches && el.matches("[data-pk], [data-dk], [data-tk], [data-rk], [data-rcb], #rc-wm, #rc-om, #rc-ev") && !S.setDirty) { S.setDirty = true; const ph = $("#view .page-head > .row"); if (ph && !ph.querySelector(".pill.due")) ph.insertAdjacentHTML("afterbegin", `<span class="pill due">Unsaved changes</span>`); } }, true);
+  if (S.view === "settings" && el.matches && (setFormEl(el) || el.matches("[data-pk], [data-dk], [data-tk], [data-rk], [data-rcb], #rc-wm, #rc-om, #rc-ev")) && !S.setDirty) { S.setDirty = true; const ph = $("#view .page-head > .row"); if (ph && !ph.querySelector(".pill.due")) ph.insertAdjacentHTML("afterbegin", `<span class="pill due">Unsaved changes</span>`); if (!$("#set-savebar")) $("#view").insertAdjacentHTML("beforeend", setSaveBar()); } }, true);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && $("#modal").innerHTML) { if (modalUnsaved()) toast("You have unsaved changes. Save them, or tap × to close without saving."); else closeModal(); }
   if (e.key === "Enter" && e.target.id === "note-in") { e.preventDefault(); $('[data-act="add-note"]').click(); }
