@@ -5,14 +5,18 @@ service cloud.firestore {
     function signedIn() { return request.auth != null && request.auth.token.email != null; }
     function email() { return request.auth.token.email.lower(); }
     function isOwner() { return signedIn() && email() == 'getitclean.tb@gmail.com'; }
-    function isCrew() {
+    function isMember() {
       return signedIn() && exists(/databases/$(database)/documents/members/$(email()))
         && get(/databases/$(database)/documents/members/$(email())).data.uid == request.auth.uid;
     }
+    function memberRole() { return get(/databases/$(database)/documents/members/$(email())).data.get('role', 'crew'); }
+    // an employee login (role "employee") sees only its own schedule copy and time clock, never the rest of the CRM
+    function isCrew() { return isMember() && memberRole() != 'employee'; }
+    function isEmployee() { return isMember() && memberRole() == 'employee'; }
     function isTeam() { return isOwner() || isCrew(); }
 
     match /members/{memberEmail} {
-      allow read: if isOwner() || (isCrew() && memberEmail == email());
+      allow read: if isOwner() || (isMember() && memberEmail == email());
       allow write: if isOwner();
     }
     match /profiles/{userId} {
@@ -66,9 +70,33 @@ service cloud.firestore {
         && request.resource.data.kind == 'invoice' && request.resource.data.img is string && request.resource.data.img.size() < 1000000;
       allow delete: if isTeam();
     }
+    // an employee's schedule (the jobs with their initials on the crew), written by the owner's CRM
+    match /staff/{memberEmail} {
+      allow read: if isOwner() || (isEmployee() && memberEmail == email());
+      allow write: if isOwner();
+    }
+    // the time clock: an employee clocks in and out on their own entries only, at the server's time (within a few
+    // minutes, for a phone that was briefly offline), and can't change a shift afterwards; the owner can fix any
+    match /clock/{who}/shifts/{id} {
+      function nearNow(ms) { return ms is int && ms <= request.time.toMillis() + 300000 && ms >= request.time.toMillis() - 1800000; }
+      function clockIn() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['uid', 'email', 'name', 'crew', 'inMs', 'outMs']) && who == request.auth.uid && d.uid == request.auth.uid
+          && d.email == email() && nearNow(d.inMs) && d.outMs == 0 && id == string(d.inMs);
+      }
+      function clockOut() {
+        return who == request.auth.uid && resource.data.outMs == 0
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['outMs'])
+          && nearNow(request.resource.data.outMs) && request.resource.data.outMs > resource.data.inMs;
+      }
+      allow read: if isOwner() || (isEmployee() && who == request.auth.uid);
+      allow create: if isOwner() || (isEmployee() && clockIn());
+      allow update: if isOwner() || (isEmployee() && clockOut());
+      allow delete: if isOwner();
+    }
     // lets the CRM check these rules are published
     match /rulesv/{v} {
-      allow read: if isTeam() && v in ['blasts1', 'texts1', 'texts2'];
+      allow read: if isTeam() && v in ['blasts1', 'texts1', 'texts2', 'staff1'];
     }
   }
 }

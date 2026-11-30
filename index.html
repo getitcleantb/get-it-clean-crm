@@ -1335,7 +1335,7 @@ html.gated, html.gated body { overflow: hidden; }
   const docSnap = (s) => ({ id: s.id, exists: s.exists(), data: () => (s.exists() ? toPlain(s.data()) : undefined) });
   // rulesv is only read, to check the database rules are up to date; texts and private (the texting key) aren't backed
   // up either (a restored queued text would go out again), nor shared (the view-only copies texted invoices link to)
-  const checkPath = (path) => { const segs = String(path).split("/").filter(Boolean); if (!COLLS.includes(segs[0]) && !["rulesv", "texts", "private", "shared"].includes(segs[0])) throw Object.assign(new Error("Unknown collection " + segs[0]), { code: "invalid_argument" }); return segs; };
+  const checkPath = (path) => { const segs = String(path).split("/").filter(Boolean); if (!COLLS.includes(segs[0]) && !["rulesv", "texts", "private", "shared", "clock", "staff"].includes(segs[0])) throw Object.assign(new Error("Unknown collection " + segs[0]), { code: "invalid_argument" }); return segs; };
   function docApi(segs) {
     const ref = F.doc(fs, ...segs);
     return {
@@ -1464,6 +1464,9 @@ html.gated, html.gated body { overflow: hidden; }
     // the newest n texts, kept up to date (an error here never shows the "access turned off" screen: it's what crew
     // see until the owner publishes the rules that allow texts)
     textsListen: (n, cb, err) => F.onSnapshot(F.query(F.collection(fs, "texts"), F.orderBy("at", "desc"), F.limit(n)), snap => cb(snap.docs.map(d => Object.assign({ id: d.id }, toPlain(d.data())))), e => { if (err) err(mapErr(e)); }),
+    // one person's time clock entries (staff.js: clock/{uid}/shifts/{clock-in ms}); an error here never shows the
+    // "access turned off" screen, since it's what the owner sees until the rules with the time clock are published
+    clockListen: (uid, cb, err) => F.onSnapshot(F.collection(fs, "clock", uid, "shifts"), snap => cb(snap.docs.map(d => Object.assign({ id: d.id }, toPlain(d.data())))), e => { if (err) err(mapErr(e)); }),
     serverColl: async (coll) => { checkPath(coll); const s = await F.getDocsFromServer(F.collection(fs, coll)); return s.docs.map(d => Object.assign({ id: d.id }, toPlain(d.data()))); },
     signOut: () => F.signOut(auth),
     resetPassword: (email) => F.sendPasswordResetEmail(auth, email || (me && me.email)),
@@ -1496,7 +1499,7 @@ html.gated, html.gated body { overflow: hidden; }
       });
     })(),
     members: async () => { const s = await F.getDocs(F.collection(fs, "members")); return s.docs.map(d => Object.assign({ email: d.id }, toPlain(d.data()))); },
-    addMember: async ({ name, email, password }) => {
+    addMember: async ({ name, email, password, role, crew, rate }) => {
       email = String(email || "").trim().toLowerCase(); name = String(name || "").trim();
       if (!me || !me.isOwner) throw Object.assign(new Error("Only the owner can add people."), { code: "owner_only" });
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw Object.assign(new Error("That doesn't look like an email address."), { code: "bad_email" });
@@ -1517,10 +1520,17 @@ html.gated, html.gated body { overflow: hidden; }
           if (/network/.test(c)) throw Object.assign(new Error("No internet connection. Try again when you're online."), { code: "offline" });
           throw Object.assign(new Error("Couldn't make the login. Try again."), { code: c || "unknown" });
         }
-        await F.setDoc(memberRef(email), { email, name: name || email.split("@")[0], role: "crew", uid: cred.user.uid, addedAt: new Date().toISOString(), addedBy: me.uid });
+        const emp = role === "employee" ? { crew: String(crew || "").trim().toUpperCase().slice(0, 4), rate: Math.max(0, Math.round((+rate || 0) * 100) / 100) } : {};
+        await F.setDoc(memberRef(email), Object.assign({ email, name: name || email.split("@")[0], role: role === "employee" ? "employee" : "crew", uid: cred.user.uid, addedAt: new Date().toISOString(), addedBy: me.uid }, emp));
         try { await F.signOut(a2); } catch (e) {}
         return { email, uid: cred.user.uid };
       } finally { try { await F.deleteApp(tmp); } catch (e) {} }
+    },
+    // an employee's crew initials and hourly pay
+    setMember: async (email, { crew, rate }) => {
+      if (!me || !me.isOwner) throw Object.assign(new Error("Only the owner can change that."), { code: "owner_only" });
+      const p = {}; if (crew !== undefined) p.crew = String(crew || "").trim().toUpperCase().slice(0, 4); if (rate !== undefined) p.rate = Math.max(0, Math.round((+rate || 0) * 100) / 100);
+      await F.setDoc(memberRef(email), p, { merge: true });
     },
     removeMember: async (email) => {
       if (!me || !me.isOwner) throw Object.assign(new Error("Only the owner can remove people."), { code: "owner_only" });
@@ -1616,7 +1626,8 @@ html.gated, html.gated body { overflow: hidden; }
       if (!(member && member.uid === user.uid) && !(offline && okBefore)) { showGate("notmember"); return; }
       try { localStorage.setItem("gic-member-ok", user.uid); } catch (e) {}
     }
-    me = { uid: user.uid, email, isOwner, name: (member && member.name) || (isOwner ? (CFG.ownerName || "Elias") : email.split("@")[0]) };
+    // role: "owner", "crew" (everything but the owner's own settings) or "employee" (schedule and time clock only, staff.js)
+    me = { uid: user.uid, email, isOwner, role: isOwner ? "owner" : (member && member.role) || "crew", name: (member && member.name) || (isOwner ? (CFG.ownerName || "Elias") : email.split("@")[0]) };
     names[me.uid] = me.name; wasIn = true;
     F.setDoc(F.doc(fs, "profiles", user.uid), { name: me.name, email }, { merge: true }).catch(() => {});
     hideGate(); readyResolve(); fire("gic-signed-in", { email, isOwner });
@@ -1956,6 +1967,7 @@ function forgetTyped(re) { forgetRe = re; }
 // what's typed in the forms on screen, into keptTyped
 function keepTyped() { if (drawnView) { const typed = {}; document.querySelectorAll("#view [data-keep] input[id], #view [data-keep] select[id], #view [data-keep] textarea[id]").forEach(el => { if (typedIn(el)) typed[el.id] = shownVal(el); }); keptTyped[drawnView] = typed; } }
 function render() {
+  if (staffMode()) { renderStaff(); return; } // an employee login (staff.js)
   const a = document.activeElement; const keep = a && a.id && $("#view").contains(a) ? { id: a.id, s: a.selectionStart, e: a.selectionEnd } : null;
   keepTyped();
   if (carriedKept) { const c = carriedKept; carriedKept = null; Object.keys(c).forEach(v => { keptTyped[v] = Object.assign({}, keptTyped[v] || {}, c[v]); }); }
@@ -5880,7 +5892,9 @@ if (STANDALONE && window.GIC) {
   SET_EXTRA.account = () => {
     const me = G.me() || {}; const owner = !!me.isOwner;
     if (owner && S.team.status === "idle") setTimeout(loadTeam, 0);
-    const people = S.team.list.map(m => `<div class="item static flow"><div class="main-col"><span class="t">${esc(m.name || m.email)}</span><span class="s">${esc(m.email)}</span></div><div class="r"><span class="pill">Crew</span><button class="btn sm ghost" data-act="team-remove" data-email="${esc(m.email)}">Remove</button></div></div>`).join("");
+    // an employee login (staff.js) shows its crew initials and hourly pay, which can be changed here
+    const crewSel = (id, v) => `<select id="${id}" aria-label="Crew initials">${[...new Set(CREW.concat(v ? [v] : []))].map(c => `<option${c === v ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
+    const people = S.team.list.map((m, i) => `<div class="item static flow"><div class="main-col"><span class="t">${esc(m.name || m.email)}</span><span class="s">${esc(m.email)}</span>${m.role === "employee" ? `<span class="row" style="margin-top:6px;flex-wrap:wrap"><label class="note">Crew ${crewSel("tm-c-" + i, m.crew || "")}</label><label class="note">Pay $<input type="number" id="tm-r-${i}" min="0" step="0.25" value="${esc(+m.rate || "")}" style="width:80px" aria-label="Hourly pay"> an hour</label><button class="btn sm" data-act="team-pay" data-i="${i}">Save</button></span>` : ""}</div><div class="r"><span class="pill">${m.role === "employee" ? "Employee" : "Crew"}</span><button class="btn sm ghost" data-act="team-remove" data-email="${esc(m.email)}">Remove</button></div></div>`).join("");
     const r = S.restore;
     return `<section class="panel"><div class="panel-h"><h2>Your login</h2></div>
       <p class="note">Signed in as <b>${esc(me.email || "")}</b>${owner ? " (owner)" : ""}.</p>
@@ -5889,10 +5903,13 @@ if (STANDALONE && window.GIC) {
     ${owner ? `<section class="panel flush"><div class="panel-h"><h2>Team</h2><span class="pill">${S.team.list.length + 1} with access</span></div>
       <div class="list"><div class="item static flow"><div class="main-col"><span class="t">${esc(me.name || "You")}</span><span class="s">${esc(me.email || "")}</span></div><div class="r"><span class="pill s-scheduled">Owner</span></div></div>
       ${S.team.status === "loading" ? `<div class="pad note">Loading your team…</div>` : S.team.status === "error" ? `<div class="pad"><div class="banner warn">${esc(S.team.msg)}</div></div>` : people}</div>
-      <div class="pad"><p class="note">Give your crew their own login. They can see and update leads, quotes and the schedule. Tell them the email and the temporary password; they can change it with "Forgot your password?" on the sign-in screen.</p>
+      <div class="pad"><p class="note">Give your crew their own login. A crew login can see and update leads, quotes and the schedule. An employee login only shows that person's own schedule (the jobs with their initials on the crew) and a time clock with their hours and pay. Tell them the email and the temporary password; they can change it with "Forgot your password?" on the sign-in screen.</p>
       <div class="form"><label class="f">Name<input type="text" id="tm-name" autocomplete="off"></label><label class="f">Email<input type="email" id="tm-email" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-      <label class="f">Temporary password (6+ characters)<input type="text" id="tm-pass" autocomplete="off" autocapitalize="off" spellcheck="false"></label><div class="f" style="justify-content:flex-end"><button class="btn primary" data-act="team-add">Add to team</button></div></div>
+      <label class="f">Temporary password (6+ characters)<input type="text" id="tm-pass" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label class="f">Access<select id="tm-role"><option value="employee">Employee: schedule and time clock only</option><option value="crew">Crew: the whole CRM</option></select></label>
+      <label class="f">Crew initials (employee)${crewSel("tm-crew", "AL")}</label><label class="f">Hourly pay (employee)<input type="number" id="tm-rate" min="0" step="0.25" placeholder="0.00"></label><div class="f" style="justify-content:flex-end"><button class="btn primary" data-act="team-add">Add to team</button></div></div>
       <p class="note" id="tm-status" role="status"></p></div></section>
+    ${staffHoursHTML()}
     <section class="panel"><div class="panel-h"><h2>Backup</h2></div>
       <p class="note">Download a copy of everything in your CRM (leads, quotes, jobs, money and settings). Keep one now and then somewhere safe.</p>
       <div class="row"><button class="btn" data-act="backup-download">Download a backup</button></div>
@@ -5918,16 +5935,23 @@ if (STANDALONE && window.GIC) {
     "acct-reset": async () => { try { await G.resetPassword(); toast("A link to pick a new password is on its way to your email.", 5000); } catch (e) { toast("Couldn't send the link. Check your internet connection."); } },
     "team-add": async (t) => {
       const name = $("#tm-name").value.trim(), email = $("#tm-email").value.trim(), password = $("#tm-pass").value; const st = $("#tm-status");
+      const role = $("#tm-role") ? $("#tm-role").value : "crew", crew = $("#tm-crew") ? $("#tm-crew").value : "", rate = $("#tm-rate") ? $("#tm-rate").value : "";
       if (!name || !email || !password) { st.textContent = "Fill in the name, email and temporary password."; return; }
+      if (role === "employee" && S.staffOwn.rulesOk === false) { st.textContent = "The employee login needs the new database rules published first."; return; }
       t.disabled = true; st.textContent = "Adding…";
-      try { await G.addMember({ name, email, password }); toast(`${name} can sign in now`); ["#tm-name", "#tm-email", "#tm-pass"].forEach(s => { $(s).value = ""; }); await loadTeam(); const s2 = $("#tm-status"); if (s2) s2.textContent = `${name} can sign in with ${email.toLowerCase()} and the password you set.`; }
+      try { await G.addMember({ name, email, password, role, crew, rate }); toast(`${name} can sign in now`); ["#tm-name", "#tm-email", "#tm-pass", "#tm-rate"].forEach(s => { if ($(s)) $(s).value = ""; }); await loadTeam(); staffLoadMembers(); const s2 = $("#tm-status"); if (s2) s2.textContent = `${name} can sign in with ${email.toLowerCase()} and the password you set.`; }
       catch (e) { st.textContent = e.message || "Couldn't add them. Try again."; }
       t.disabled = false;
     },
     "team-remove": async (t) => {
       const email = t.dataset.email;
       if (t.dataset.sure !== "1") { t.dataset.sure = "1"; t.textContent = "Tap again to remove"; t.classList.add("danger"); setTimeout(() => { if (t.isConnected) { t.dataset.sure = ""; t.textContent = "Remove"; t.classList.remove("danger"); } }, 4000); return; }
-      try { await G.removeMember(email); toast(`${email} can't sign in to the CRM anymore`); await loadTeam(); } catch (e) { toast("Couldn't remove them. Check your internet connection."); }
+      try { await G.removeMember(email); toast(`${email} can't sign in to the CRM anymore`); await loadTeam(); staffLoadMembers(); } catch (e) { toast("Couldn't remove them. Check your internet connection."); }
+    },
+    "team-pay": async (t) => {
+      const m = S.team.list[+t.dataset.i]; if (!m) return; const crew = $("#tm-c-" + t.dataset.i).value, rate = $("#tm-r-" + t.dataset.i).value;
+      t.disabled = true;
+      try { await G.setMember(m.email, { crew, rate }); toast(`Saved for ${m.name || m.email}`); await loadTeam(); staffLoadMembers(); } catch (e) { toast("Couldn't save. Check your internet connection."); t.disabled = false; }
     },
     "backup-download": async (t) => {
       t.disabled = true;
@@ -13138,6 +13162,174 @@ function fbConnRow() {
   const st = fbState(), p = { none: ["s-lost", "Not connected"], old: ["due", "Needs the new code"], check: ["s-quoted", fbSheetState() === "none" ? "Checking the key" : "Checking"], bad: ["due", "Has a problem"], ok: ["s-scheduled", "Connected"] }[st], s = S.fbStatus || {}, n = (fbKeyState() === "ok" ? +s.n || 0 : 0) + (fbSheetState() === "ok" ? +(S.fbSheet || {}).n || 0 : 0);
   return `<div class="item static flow"><div class="main-col"><span class="t">Facebook / Meta lead ads</span><span class="s">${st === "ok" ? `${n ? plural(n, "lead") + " brought in" : "Connected. New form entries come in as New Meta leads"}${fbDripOn() ? " · follow-up texts on" : ""}` : "New entries on your Facebook and Instagram lead forms come in as New Meta leads"}</span></div><div class="r"><span class="row"><span class="pill ${p[0]}">${p[1]}</span>${fbOwner() ? `<button class="btn sm" data-stab="meta">${st === "none" ? "Set up" : "Open"}</button>` : ""}</span></div></div>`;
 }
+// ---------- EMPLOYEE LOGIN: schedule and time clock (elias, 2026-11-29) ----------
+// "I want to create a new login for one of my employees, Adam ... all he's going to be able to see is his schedule,
+// when he's scheduled to work, and the ability to clock in and out, and the timer counts how long he's clocked in and
+// out, and it calculates the total hours, and it shows how much he's going to get paid."
+// An employee is a team login with role "employee" (Settings > Account), their crew initials (AL) and hourly pay. They
+// see only this page. The database rules keep them to their own schedule copy (staff/{email}, written by the owner's
+// CRM from the jobs with their initials on the crew, no prices or customer details beyond name and address) and their
+// own clock entries (clock/{uid}/shifts/{clock-in ms}: { uid, email, name, crew, inMs, outMs }), stamped with the server's time. Weeks run
+// Monday to Sunday. The owner sees and fixes everyone's hours in Settings > Account.
+const staffMode = () => !!(STANDALONE && window.GIC && window.GIC.me && (window.GIC.me() || {}).role === "employee");
+const staffMe = () => (window.GIC && window.GIC.me && window.GIC.me()) || {};
+// Monday 12 AM of the week ms is in, on this device's clock
+function wkStart(ms) { const d = new Date(ms); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (d.getDay() + 6) % 7); return d.getTime(); }
+const wkAdd = (ms, n) => { const d = new Date(ms); d.setDate(d.getDate() + 7 * n); return d.getTime(); };
+const clkLen = (e, now) => Math.max(0, (+e.outMs || now) - (+e.inMs || 0));
+const hmText = (ms) => { const m = Math.round(ms / 60000); return `${Math.floor(m / 60)}h ${pad(m % 60)}m`; };
+const clkText = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`; };
+const payFor = (ms, rate) => Math.round(ms / 3600000 * (+rate || 0) * 100) / 100;
+const tOf = (ms) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+const dOf = (ms) => new Date(ms).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+// one person's entries in the week starting at w0, oldest first, with the total
+function clkWeek(list, w0, now) {
+  const w1 = wkAdd(w0, 1), xs = list.filter(e => +e.inMs >= w0 && +e.inMs < w1).sort((a, b) => a.inMs - b.inMs);
+  return { xs, ms: xs.reduce((s, e) => s + clkLen(e, now), 0) };
+}
+const clkOpen = (list) => list.filter(e => !+e.outMs).sort((a, b) => b.inMs - a.inMs)[0] || null;
+
+(function staffStyle() {
+  const st = document.createElement("style");
+  st.textContent = `body.staff-mode .side, body.staff-mode .tabbar, body.staff-mode .mobile-head .row { display: none !important; }
+  .clk-big { font-size: 44px; font-weight: 700; letter-spacing: .5px; font-variant-numeric: tabular-nums; margin: 6px 0 2px; }
+  .clk-btn { width: 100%; font-size: 20px; padding: 16px; margin-top: 10px; }
+  .clk-row { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line, rgba(127,127,127,.25)); }
+  .clk-row:first-child { border-top: 0; }`;
+  document.head.appendChild(st);
+})();
+
+// ---------- the employee's page ----------
+S.staff = { sched: null, clock: [], loaded: false, busy: false };
+function staffInit(db) {
+  const me = staffMe(); document.body.classList.add("staff-mode");
+  db.doc("staff/" + me.email).onSnapshot(s => { S.staff.sched = s.exists ? s.data() : { jobs: [] }; schedule(); }, () => { S.staff.sched = { jobs: [], err: true }; schedule(); });
+  window.GIC.clockListen(me.uid, list => { S.staff.clock = list; S.staff.loaded = true; schedule(); }, () => { S.staff.err = true; schedule(); });
+  // the running timer counts every second without redrawing the page
+  setInterval(() => { const el = document.getElementById("clk-run"), o = clkOpen(S.staff.clock); if (el && o) el.textContent = clkText(Date.now() - o.inMs); }, 1000);
+}
+function renderStaff() {
+  document.body.classList.add("staff-mode");
+  const me = staffMe(), now = Date.now(), list = S.staff.clock, sc = S.staff.sched || {}, rate = +sc.rate || 0, open = clkOpen(list);
+  const w0 = wkStart(now), th = clkWeek(list, w0, now), last = clkWeek(list, wkAdd(w0, -1), now);
+  const day0 = new Date(now).setHours(0, 0, 0, 0), todayMs = list.filter(e => +e.inMs >= day0).reduce((s, e) => s + clkLen(e, now), 0);
+  const payLine = (ms) => rate ? ` · ${money(payFor(ms, rate), true)}` : "";
+  const first = String(me.name || "").split(/\s+/)[0] || "there";
+  const clock = !S.staff.loaded ? `<p class="note">Loading your hours…</p>`
+    : open ? `<p class="note">Clocked in since ${esc(tOf(open.inMs))}${new Date(open.inMs).setHours(0, 0, 0, 0) !== day0 ? ` on ${esc(dOf(open.inMs))}` : ""}</p><div class="clk-big num" id="clk-run">${clkText(now - open.inMs)}</div>
+      <button class="btn danger clk-btn" data-act="clk-out"${S.staff.busy ? " disabled" : ""}>Clock out</button>`
+    : `<p class="note">You're clocked out.</p><button class="btn primary clk-btn" data-act="clk-in"${S.staff.busy ? " disabled" : ""}>Clock in</button>`;
+  const shifts = th.xs.concat([]).reverse().map(e => `<div class="clk-row"><span>${esc(dOf(e.inMs))}<br><span class="note">${esc(tOf(e.inMs))} to ${+e.outMs ? esc(tOf(e.outMs)) : "now"}</span></span><span class="num" style="text-align:right">${hmText(clkLen(e, now))}${rate ? `<br><span class="note">${money(payFor(clkLen(e, now), rate), true)}</span>` : ""}</span></div>`).join("");
+  const jobs = (sc.jobs || []).filter(j => String(j.end || j.start || "") >= today()).sort((a, b) => String(a.start).localeCompare(String(b.start)));
+  const jobRows = jobs.map(j => {
+    const who = String(j.title || "").replace(/^Job:\s*/i, ""), with_ = calCrew(j.crew).filter(c => c !== sc.crew);
+    const map = j.address ? `<a href="https://maps.google.com/?q=${encodeURIComponent(j.address)}" target="_blank" rel="noopener">${esc(j.address)}</a>` : "";
+    return `<div class="clk-row"><span><b>${esc(fmtD(String(j.start).slice(0, 10), { weekday: "short", month: "short", day: "numeric" }))}</b> · ${esc(fmtT(j.start))}${j.end ? " to " + esc(fmtT(j.end)) : ""}<br>${esc(who)}${j.service ? ` <span class="note">· ${esc(j.service)}</span>` : ""}${map ? `<br><span class="note">${map}</span>` : ""}${with_.length ? `<br><span class="note">With ${esc(with_.join(" and "))}</span>` : ""}</span></div>`;
+  }).join("");
+  $("#view").innerHTML = `${pageHead(`Hi ${esc(first)}`, "Your schedule and your hours", `<button class="btn sm" data-act="acct-signout">Sign out</button>`)}
+    <section class="panel"><div class="panel-h"><h2>Time clock</h2></div><div class="pad">${clock}</div></section>
+    <section class="panel"><div class="panel-h"><h2>Your hours</h2></div><div class="pad">
+      <div class="clk-row"><span>Today</span><b class="num">${hmText(todayMs)}${payLine(todayMs)}</b></div>
+      <div class="clk-row"><span>This week <span class="note">(Mon to Sun)</span></span><b class="num">${hmText(th.ms)}${payLine(th.ms)}</b></div>
+      <div class="clk-row"><span>Last week</span><b class="num">${hmText(last.ms)}${payLine(last.ms)}</b></div>
+      <p class="note">${rate ? `Pay: ${money(rate, true)} an hour.` : "Your pay rate isn't set yet."}</p>
+      ${shifts ? `<div class="sub-h">This week's shifts</div>${shifts}` : ""}</div></section>
+    <section class="panel"><div class="panel-h"><h2>Your schedule</h2></div><div class="pad">${sc.err ? `<p class="note">Your schedule didn't load. Check your internet connection.</p>` : jobRows || `<p class="note">No jobs on your schedule right now.</p>`}</div></section>`;
+  const st = $("#syncState"); if (st) st.textContent = "";
+}
+Object.assign(EXTRA_ACTS, {
+  "clk-in": async (t) => {
+    const me = staffMe(); if (!S.db || clkOpen(S.staff.clock)) return; S.staff.busy = true; t.disabled = true;
+    const ms = Date.now(), e = { uid: me.uid, email: me.email, name: me.name || "", crew: (S.staff.sched || {}).crew || "", inMs: ms, outMs: 0 };
+    try { await S.db.collection("clock/" + me.uid + "/shifts").doc(String(ms)).set(e); toast("Clocked in at " + tOf(ms)); }
+    catch (x) { toast("Couldn't clock in. Check your internet connection and try again."); }
+    S.staff.busy = false; schedule();
+  },
+  "clk-out": async (t) => {
+    const o = clkOpen(S.staff.clock); if (!S.db || !o) return; S.staff.busy = true; t.disabled = true;
+    const ms = Date.now();
+    try { await S.db.collection("clock/" + o.uid + "/shifts").doc(o.id).update({ outMs: ms }); toast(`Clocked out. ${hmText(ms - o.inMs)} that shift.`, 4000); }
+    catch (x) { toast("Couldn't clock out. Check your internet connection and try again."); }
+    S.staff.busy = false; schedule();
+  }
+});
+
+// ---------- the owner's side ----------
+// Each employee's schedule copy is kept up to date from the owner's CRM whenever the jobs or the team change: the jobs
+// with their initials on the crew, from yesterday on, without prices or the customer's phone and email.
+S.staffOwn = { members: null, docs: {}, clock: [], by: {}, subs: {}, rulesOk: null, wrote: {} };
+function staffOwnerInit(db) {
+  const G = window.GIC; if (!STANDALONE || !G || !(G.me() || {}).isOwner) return;
+  staffLoadMembers();
+  db.collection("staff").onSnapshot(snap => { const d = {}; snap.docs.forEach(x => { d[x.id] = x.data(); }); S.staffOwn.docs = d; S.staffOwn.rulesOk = true; staffSyncSoon(); }, () => { S.staffOwn.rulesOk = false; });
+}
+// each employee's shifts, kept up to date for the owner
+async function staffLoadMembers() {
+  try { S.staffOwn.members = await window.GIC.members(); } catch (e) { S.staffOwn.members = S.staffOwn.members || []; }
+  staffEmps().forEach(m => { if (!m.uid || S.staffOwn.subs[m.uid]) return;
+    S.staffOwn.subs[m.uid] = window.GIC.clockListen(m.uid, list => { S.staffOwn.by[m.uid] = list; S.staffOwn.clock = [].concat(...Object.values(S.staffOwn.by)); if (S.view === "settings" && S.setTab === "account") schedule(); }, () => {}); });
+  staffSyncSoon(); schedule();
+}
+const shiftKey = (e) => e.uid + "/" + e.id;
+const shiftRef = (e) => S.db.collection("clock/" + e.uid + "/shifts").doc(e.id);
+const staffEmps = () => (S.staffOwn.members || []).filter(m => m.role === "employee");
+function staffJobs(crew) {
+  const from = addDays(-1);
+  return S.jobs.filter(j => j.kind === "job" && j.status !== "canceled" && calCrew(j.crew).includes(crew) && String(j.end || j.start || "").slice(0, 10) >= from)
+    .sort((a, b) => String(a.start).localeCompare(String(b.start))).slice(0, 80)
+    .map(j => ({ id: j.id, start: j.start || "", end: j.end || "", title: j.title || "", service: j.service || "", address: j.address || "", crew: j.crew || "", status: j.status || "" }));
+}
+let staffSyncT = 0;
+function staffSyncSoon() { clearTimeout(staffSyncT); staffSyncT = setTimeout(staffSync, 1500); }
+async function staffSync() {
+  if (!S.db || !S.dataReady || !S.staffOwn.members || S.staffOwn.rulesOk !== true) return;
+  for (const m of staffEmps()) {
+    const doc = { name: m.name || "", crew: m.crew || "", rate: +m.rate || 0, jobs: m.crew ? staffJobs(m.crew) : [] };
+    const sig = JSON.stringify(doc), had = S.staffOwn.docs[m.email];
+    if (S.staffOwn.wrote[m.email] === sig || (had && JSON.stringify({ name: had.name || "", crew: had.crew || "", rate: +had.rate || 0, jobs: had.jobs || [] }) === sig)) continue;
+    S.staffOwn.wrote[m.email] = sig;
+    try { await S.db.collection("staff").doc(m.email).set(Object.assign(doc, { updatedAt: new Date().toISOString() })); } catch (e) { delete S.staffOwn.wrote[m.email]; }
+  }
+}
+// Settings > Account: each employee's hours this week or last, with the pay, and fixing a shift
+S.staffWeek = 0; S.staffFix = "";
+function staffHoursHTML() {
+  const emps = staffEmps(); if (!emps.length) return "";
+  if (S.staffOwn.rulesOk === false) return `<section class="panel"><div class="panel-h"><h2>Hours</h2></div><div class="pad"><div class="banner warn">The time clock needs the new database rules published first.</div></div></section>`;
+  const now = Date.now(), w0 = wkAdd(wkStart(now), S.staffWeek), label = S.staffWeek === 0 ? "This week" : "Last week";
+  const body = emps.map(m => {
+    const mine = S.staffOwn.by[m.uid] || [], wk = clkWeek(mine, w0, now), open = clkOpen(mine), rate = +m.rate || 0;
+    const rows = wk.xs.map(e => S.staffFix === shiftKey(e)
+      ? `<div class="clk-row"><span>${esc(dOf(e.inMs))}</span><span class="row"><label class="note">In <input type="time" id="fx-in" value="${esc(tIn(e.inMs))}"></label><label class="note">Out <input type="time" id="fx-out" value="${+e.outMs ? esc(tIn(e.outMs)) : ""}"></label><button class="btn sm primary" data-act="clk-fix-save" data-id="${esc(shiftKey(e))}">Save</button><button class="btn sm" data-act="clk-fix" data-id="">Cancel</button><button class="btn sm ghost danger" data-act="clk-del" data-id="${esc(shiftKey(e))}">Delete</button></span></div>`
+      : `<div class="clk-row"><span>${esc(dOf(e.inMs))} <span class="note">${esc(tOf(e.inMs))} to ${+e.outMs ? esc(tOf(e.outMs)) : "now (clocked in)"}</span></span><span class="row"><span class="num">${hmText(clkLen(e, now))}</span><button class="btn sm ghost" data-act="clk-fix" data-id="${esc(shiftKey(e))}">Fix</button></span></div>`).join("");
+    return `<div class="pad"><div class="row spread"><b>${esc(m.name || m.email)}</b><span>${open ? `<span class="pill s-scheduled">Clocked in since ${esc(tOf(open.inMs))}</span>` : ""}</span></div>
+      <div class="clk-row"><span>${label}</span><b class="num">${hmText(wk.ms)}${rate ? ` · ${money(payFor(wk.ms, rate), true)}` : ""}</b></div>${rows || `<p class="note">No shifts ${S.staffWeek === 0 ? "this week yet" : "last week"}.</p>`}</div>`;
+  }).join("");
+  return `<section class="panel flush"><div class="panel-h"><h2>Hours</h2><div class="chips" role="group" aria-label="Week">${[[0, "This week"], [-1, "Last week"]].map(([k, t]) => `<button data-act="clk-week" data-w="${k}" aria-pressed="${S.staffWeek === k}">${t}</button>`).join("")}</div></div>
+    <p class="note pad">Weeks run Monday to Sunday. ${esc(fmtD(ymd(new Date(w0)), { month: "short", day: "numeric" }))} to ${esc(fmtD(ymd(new Date(wkAdd(w0, 1) - 1)), { month: "short", day: "numeric" }))}.</p>${body}</section>`;
+}
+const tIn = (ms) => { const d = new Date(ms); return pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+// a time typed on the shift's own day (an out time before the in time is the next morning)
+const atDay = (baseMs, hm) => { const d = new Date(baseMs); const [h, mi] = String(hm).split(":").map(Number); d.setHours(h, mi, 0, 0); return d.getTime(); };
+Object.assign(EXTRA_ACTS, {
+  "clk-week": (t) => { S.staffWeek = +t.dataset.w || 0; S.staffFix = ""; schedule(); },
+  "clk-fix": (t) => { S.staffFix = t.dataset.id || ""; schedule(); },
+  "clk-fix-save": async (t) => {
+    const e = S.staffOwn.clock.find(x => shiftKey(x) === t.dataset.id); if (!e) return;
+    const vi = $("#fx-in").value, vo = $("#fx-out").value; if (!vi) { toast("Put in the time they clocked in."); return; }
+    const inMs = atDay(e.inMs, vi); let outMs = vo ? atDay(e.inMs, vo) : 0; if (outMs && outMs <= inMs) outMs += 86400000;
+    if (outMs && outMs - inMs > 20 * 3600000) { toast("That shift would be over 20 hours. Check the times."); return; }
+    t.disabled = true;
+    try { await shiftRef(e).update({ inMs, outMs, fixedAt: new Date().toISOString() }); S.staffFix = ""; toast("Shift fixed"); } catch (x) { toast("Couldn't save. Check your connection."); t.disabled = false; return; }
+    schedule();
+  },
+  "clk-del": async (t) => {
+    if (t.dataset.sure !== "1") { t.dataset.sure = "1"; t.textContent = "Tap again to delete"; return; }
+    const e = S.staffOwn.clock.find(x => shiftKey(x) === t.dataset.id); if (!e) return;
+    try { await shiftRef(e).delete(); S.staffFix = ""; toast("Shift deleted"); } catch (x) { toast("Couldn't delete it. Check your connection."); }
+    schedule();
+  }
+});
 
 // ---------- CSV export ----------
 function toCSV(rows) { return rows.map(r => r.map(v => { const s = String(v ?? ""); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(",")).join("\n"); }
@@ -13604,12 +13796,14 @@ async function init() {
   const [db, mcp, files, downloads, user] = await Promise.all([C.use("db"), C.use("mcp"), C.use("files"), C.use("downloads"), C.use("user")].map(p => p.catch(() => null)));
   S.db = db; S.mcp = mcp; S.files = files; S.downloads = downloads; S.user = user; S.dbChecked = true;
   if (user) { try { S.myId = await user.id(); } catch (e) {} }
+  // an employee login sees only its schedule and time clock (staff.js), and reads nothing else
+  if (db && staffMode()) { staffInit(db); render(); return; }
   if (db) {
     const loaded = {};
     const sub = (coll, key) => db.collection(coll).onSnapshot(snap => {
       S[key] = snap.docs.map(d => Object.assign({ id: d.id }, d.data())); loaded[key] = true;
       const all = loaded.leads && loaded.quotes && loaded.jobs; if (all) { S.dataReady = true; applyCarried(); sweepEstimates(); efuSwitch(); healJobLeads(); paySweep(); }
-      schedule(); if (key === "leads" || key === "quotes" || key === "jobs") refreshLeadModal(); if (key === "jobs") refreshBook(); if (key === "jobs" || key === "quotes" || key === "leads") calSweepSoon(); // bookings, and estimate follow-ups (estfu.js)
+      schedule(); if (key === "leads" || key === "quotes" || key === "jobs") refreshLeadModal(); if (key === "jobs") { refreshBook(); staffSyncSoon(); } if (key === "jobs" || key === "quotes" || key === "leads") calSweepSoon(); // bookings, and estimate follow-ups (estfu.js)
       if (key === "leads") { autoPromote(); sweepMeta(); if (S.sweepAngi) S.sweepAngi(); if (S.blastPromote) S.blastPromote(); if (S.txBlockSync && (!snap.fromCache || S.leads.length)) S.txBlockSync(); }
       if (all && S.pendingOpen && leadById(S.pendingOpen) && !$("#modal").innerHTML) {
         const pid = S.pendingOpen, pt = S.pendingOpenTab; S.pendingOpen = null; S.pendingOpenTab = null; openLead(pid, pt || undefined);
@@ -13619,6 +13813,7 @@ async function init() {
     sub("leads", "leads"); sub("quotes", "quotes"); sub("jobs", "jobs"); sub("expenses", "expenses");
     if (BL_ON()) blastListen(db);
     if (TX_ON()) txListen(db);
+    staffOwnerInit(db);
     if (STANDALONE) db.doc("settings/angi").onSnapshot(s => { S.angi = s.exists ? s.data() : null; if (S.view === "settings" && ["angi", "sources"].includes(S.setTab)) schedule(); }, () => {});
     db.doc("settings/main").onSnapshot(s => { S.settings = s.exists ? Object.assign({}, DEFAULT_SETTINGS, s.data()) : null; if (S.settings) S.settings.drips = withStageDrips(S.settings.drips); if (S.view !== "settings") schedule(); }, () => {});
   }
