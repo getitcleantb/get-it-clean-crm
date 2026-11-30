@@ -4865,6 +4865,7 @@ VIEWS.money = () => {
   ${open.length ? `<section class="panel flush"><div class="panel-h"><h2>Jobs to finish or collect</h2><span class="count">${money(sum(open, j => j.amount), open.some(j => hasC(Number(j.amount) || 0)))}${openBank ? ` · ${money(openBank, hasC(openBank))} to bank` : ""}</span></div><div class="list">${open.map(j => jobRow(j, "money")).join("")}</div><div id="pay-box" data-keep>${payBoxFor("view", open)}</div></section>` : ""}
   ${bonusCard(R)}
   ${overheadPanel(all)}
+  ${staffMoneyHTML()}
   <section class="panel"><div class="panel-h"><h2>Month by month</h2><div class="legend"><span><span class="sw" style="background:var(--rev)"></span>Revenue</span><span><span class="sw" style="background:var(--exp)"></span>All expenses</span></div></div>
     ${chart}${ms.length ? `<p class="note">Tap a month to see just that month. Tap it again to go back to all months. Profit is under each month.</p>` : ""}</section>
   ${T.length ? `${m !== "all" ? `<h3 class="sub-title">All-time takeaways</h3>` : ""}<section class="take">${T.slice(0, 4).map(t => `<div><b>${esc(t[0])}</b><p>${esc(t[1])}</p></div>`).join("")}</section>` : ""}
@@ -5909,7 +5910,6 @@ if (STANDALONE && window.GIC) {
       <label class="f">Access<select id="tm-role"><option value="employee">Employee: schedule and time clock only</option><option value="crew">Crew: the whole CRM</option></select></label>
       <label class="f">Crew initials (employee)${crewSel("tm-crew", "AL")}</label><label class="f">Hourly pay (employee)<input type="number" id="tm-rate" min="0" step="0.25" placeholder="0.00"></label><div class="f" style="justify-content:flex-end"><button class="btn primary" data-act="team-add">Add to team</button></div></div>
       <p class="note" id="tm-status" role="status"></p></div></section>
-    ${staffHoursHTML()}
     <section class="panel"><div class="panel-h"><h2>Backup</h2></div>
       <p class="note">Download a copy of everything in your CRM (leads, quotes, jobs, money and settings). Keep one now and then somewhere safe.</p>
       <div class="row"><button class="btn" data-act="backup-download">Download a backup</button></div>
@@ -13170,7 +13170,9 @@ function fbConnRow() {
 // see only this page. The database rules keep them to their own schedule copy (staff/{email}, written by the owner's
 // CRM from the jobs with their initials on the crew, no prices or customer details beyond name and address) and their
 // own clock entries (clock/{uid}/shifts/{clock-in ms}: { uid, email, name, crew, inMs, outMs }), stamped with the server's time. Weeks run
-// Monday to Sunday. The owner sees and fixes everyone's hours in Settings > Account.
+// Monday to Sunday. The owner sees everyone's hours on Money, fixes a shift there, and taps Pay to add what's owed as an
+// expense (elias, 2026-11-29: "once a week I'll pay him ... I'll click pay, and then it will add it to our expense").
+// The employee also gets a month calendar of their jobs and hours ("a calendar that shows his whole month's schedule").
 const staffMode = () => !!(STANDALONE && window.GIC && window.GIC.me && (window.GIC.me() || {}).role === "employee");
 const staffMe = () => (window.GIC && window.GIC.me && window.GIC.me()) || {};
 // Monday 12 AM of the week ms is in, on this device's clock
@@ -13195,12 +13197,53 @@ const clkOpen = (list) => list.filter(e => !+e.outMs).sort((a, b) => b.inMs - a.
   .clk-big { font-size: 44px; font-weight: 700; letter-spacing: .5px; font-variant-numeric: tabular-nums; margin: 6px 0 2px; }
   .clk-btn { width: 100%; font-size: 20px; padding: 16px; margin-top: 10px; }
   .clk-row { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line, rgba(127,127,127,.25)); }
-  .clk-row:first-child { border-top: 0; }`;
+  .clk-row:first-child { border-top: 0; }
+  .cal-g { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+  .cal-h { font-size: 11px; color: var(--muted); text-align: center; padding: 2px 0; }
+  .cal-c { min-height: 66px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 3px; display: flex; flex-direction: column; align-items: stretch; gap: 2px; font: inherit; font-size: 11px; line-height: 1.25; text-align: left; color: var(--ink); cursor: pointer; overflow: hidden; min-width: 0; }
+  .cal-x { border: 0; background: transparent; cursor: default; }
+  .cal-n { font-weight: 600; font-size: 12px; }
+  .cal-j { background: var(--accent-soft); border-radius: 4px; padding: 1px 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cal-more { color: var(--muted); font-size: 10px; }
+  .cal-w { margin-top: auto; color: var(--good); font-size: 10px; font-weight: 600; }
+  .cal-today .cal-n { color: var(--accent); }
+  .cal-sel { outline: 2px solid var(--accent); outline-offset: -1px; }`;
   document.head.appendChild(st);
 })();
 
 // ---------- the employee's page ----------
-S.staff = { sched: null, clock: [], loaded: false, busy: false };
+S.staff = { sched: null, clock: [], loaded: false, busy: false, tab: "today", month: "", day: "" };
+const jobWho = (j) => String(j.title || "").replace(/^Job:\s*/i, "");
+// one job on the employee's schedule: when, who, what, where (a map link) and who else is on it
+function staffJobRow(j, sc, noDate) {
+  const with_ = calCrew(j.crew).filter(c => c !== sc.crew);
+  const map = j.address ? `<a href="https://maps.google.com/?q=${encodeURIComponent(j.address)}" target="_blank" rel="noopener">${esc(j.address)}</a>` : "";
+  return `<div class="clk-row"><span>${noDate ? "" : `<b>${esc(fmtD(String(j.start).slice(0, 10), { weekday: "short", month: "short", day: "numeric" }))}</b> · `}${esc(fmtT(j.start))}${j.end ? " to " + esc(fmtT(j.end)) : ""}<br>${esc(jobWho(j))}${j.service ? ` <span class="note">· ${esc(j.service)}</span>` : ""}${map ? `<br><span class="note">${map}</span>` : ""}${with_.length ? `<br><span class="note">With ${esc(with_.join(" and "))}</span>` : ""}</span></div>`;
+}
+const shortH = (ms) => (Math.round(ms / 360000) / 10) + "h";
+// the month calendar: each day's jobs and the hours worked, and the day tapped listed under it
+function staffCalHTML(sc, list, now) {
+  const td = today(), m = S.staff.month || td.slice(0, 7), y = +m.slice(0, 4), mo = +m.slice(5, 7);
+  const lead = (new Date(y, mo - 1, 1).getDay() + 6) % 7, n = new Date(y, mo, 0).getDate();
+  const byDay = {}; (sc.jobs || []).forEach(j => { const d = String(j.start).slice(0, 10); (byDay[d] = byDay[d] || []).push(j); });
+  Object.values(byDay).forEach(a => a.sort((p, q) => String(p.start).localeCompare(String(q.start))));
+  const worked = {}; list.forEach(e => { const d = ymd(new Date(+e.inMs)); worked[d] = (worked[d] || 0) + clkLen(e, now); });
+  const sel = S.staff.day && S.staff.day.slice(0, 7) === m ? S.staff.day : td.slice(0, 7) === m ? td : "";
+  const tShort = (s) => fmtT(s).replace(":00", "").replace(/ (A|P)M$/, (x, p) => p.toLowerCase());
+  let cells = ["M", "T", "W", "T", "F", "S", "S"].map(d => `<div class="cal-h">${d}</div>`).join("");
+  for (let i = 0; i < lead; i++) cells += `<div class="cal-c cal-x" aria-hidden="true"></div>`;
+  for (let d = 1; d <= n; d++) {
+    const k = m + "-" + pad(d), js = byDay[k] || [], w = worked[k];
+    cells += `<button class="cal-c${k === td ? " cal-today" : ""}${k === sel ? " cal-sel" : ""}" data-act="cal-day" data-d="${k}" aria-label="${esc(fmtD(k, { weekday: "long", month: "long", day: "numeric" }))}${js.length ? ", " + plural(js.length, "job") : ""}"><span class="cal-n">${d}</span>${js.slice(0, 2).map(j => `<span class="cal-j">${esc(tShort(j.start))} ${esc(jobWho(j).split(/\s+/)[0])}</span>`).join("")}${js.length > 2 ? `<span class="cal-more">+${js.length - 2} more</span>` : ""}${w ? `<span class="cal-w">${shortH(w)}</span>` : ""}</button>`;
+  }
+  const mJobs = Object.keys(byDay).filter(k => k.slice(0, 7) === m).reduce((s, k) => s + byDay[k].length, 0);
+  const mMs = list.filter(e => ymd(new Date(+e.inMs)).slice(0, 7) === m).reduce((s, e) => s + clkLen(e, now), 0), rate = +sc.rate || 0;
+  const dayJobs = sel ? byDay[sel] || [] : [];
+  return `<section class="panel"><div class="panel-h"><button class="btn sm" data-act="cal-mv" data-n="-1" aria-label="Previous month">‹</button><h2 style="flex:1;text-align:center">${esc(fmtD(m + "-01", { month: "long", year: "numeric" }))}</h2><button class="btn sm" data-act="cal-mv" data-n="1" aria-label="Next month">›</button></div>
+    <div class="pad"><div class="cal-g">${cells}</div>
+    <p class="note">${plural(mJobs, "job")} this month · ${hmText(mMs)} worked${rate ? ` · ${money(payFor(mMs, rate), true)}` : ""}. Green is the hours you worked that day.</p></div></section>
+    ${sel ? `<section class="panel"><div class="panel-h"><h2>${esc(fmtD(sel, { weekday: "long", month: "long", day: "numeric" }))}</h2></div><div class="pad">${dayJobs.map(j => staffJobRow(j, sc, true)).join("") || `<p class="note">No jobs this day.</p>`}${worked[sel] ? `<div class="clk-row"><span>Worked</span><b class="num">${hmText(worked[sel])}${rate ? ` · ${money(payFor(worked[sel], rate), true)}` : ""}</b></div>` : ""}</div></section>` : ""}`;
+}
 function staffInit(db) {
   const me = staffMe(); document.body.classList.add("staff-mode");
   db.doc("staff/" + me.email).onSnapshot(s => { S.staff.sched = s.exists ? s.data() : { jobs: [] }; schedule(); }, () => { S.staff.sched = { jobs: [], err: true }; schedule(); });
@@ -13219,25 +13262,29 @@ function renderStaff() {
     : open ? `<p class="note">Clocked in since ${esc(tOf(open.inMs))}${new Date(open.inMs).setHours(0, 0, 0, 0) !== day0 ? ` on ${esc(dOf(open.inMs))}` : ""}</p><div class="clk-big num" id="clk-run">${clkText(now - open.inMs)}</div>
       <button class="btn danger clk-btn" data-act="clk-out"${S.staff.busy ? " disabled" : ""}>Clock out</button>`
     : `<p class="note">You're clocked out.</p><button class="btn primary clk-btn" data-act="clk-in"${S.staff.busy ? " disabled" : ""}>Clock in</button>`;
-  const shifts = th.xs.concat([]).reverse().map(e => `<div class="clk-row"><span>${esc(dOf(e.inMs))}<br><span class="note">${esc(tOf(e.inMs))} to ${+e.outMs ? esc(tOf(e.outMs)) : "now"}</span></span><span class="num" style="text-align:right">${hmText(clkLen(e, now))}${rate ? `<br><span class="note">${money(payFor(clkLen(e, now), rate), true)}</span>` : ""}</span></div>`).join("");
+  const shifts = th.xs.concat([]).reverse().map(e => `<div class="clk-row"><span>${esc(dOf(e.inMs))}${e.paidAt ? ` <span class="pill s-paid">Paid</span>` : ""}<br><span class="note">${esc(tOf(e.inMs))} to ${+e.outMs ? esc(tOf(e.outMs)) : "now"}</span></span><span class="num" style="text-align:right">${hmText(clkLen(e, now))}${rate ? `<br><span class="note">${money(payFor(clkLen(e, now), rate), true)}</span>` : ""}</span></div>`).join("");
+  const unpaid = list.filter(e => +e.outMs && !e.paidAt).reduce((s, e) => s + clkLen(e, now), 0);
   const jobs = (sc.jobs || []).filter(j => String(j.end || j.start || "") >= today()).sort((a, b) => String(a.start).localeCompare(String(b.start)));
-  const jobRows = jobs.map(j => {
-    const who = String(j.title || "").replace(/^Job:\s*/i, ""), with_ = calCrew(j.crew).filter(c => c !== sc.crew);
-    const map = j.address ? `<a href="https://maps.google.com/?q=${encodeURIComponent(j.address)}" target="_blank" rel="noopener">${esc(j.address)}</a>` : "";
-    return `<div class="clk-row"><span><b>${esc(fmtD(String(j.start).slice(0, 10), { weekday: "short", month: "short", day: "numeric" }))}</b> · ${esc(fmtT(j.start))}${j.end ? " to " + esc(fmtT(j.end)) : ""}<br>${esc(who)}${j.service ? ` <span class="note">· ${esc(j.service)}</span>` : ""}${map ? `<br><span class="note">${map}</span>` : ""}${with_.length ? `<br><span class="note">With ${esc(with_.join(" and "))}</span>` : ""}</span></div>`;
-  }).join("");
-  $("#view").innerHTML = `${pageHead(`Hi ${esc(first)}`, "Your schedule and your hours", `<button class="btn sm" data-act="acct-signout">Sign out</button>`)}
+  const jobRows = jobs.map(j => staffJobRow(j, sc)).join("");
+  const tab = S.staff.tab === "cal" ? "cal" : "today";
+  const tabs = `<div class="chips" role="group" aria-label="Page" style="margin:0 0 12px">${[["today", "Today"], ["cal", "Calendar"]].map(([k, t]) => `<button data-act="staff-tab" data-t="${k}" aria-pressed="${tab === k}">${t}</button>`).join("")}</div>`;
+  if (tab === "cal") { $("#view").innerHTML = `${pageHead(`Hi ${esc(first)}`, "Your month", `<button class="btn sm" data-act="acct-signout">Sign out</button>`)}${tabs}${sc.err ? `<p class="note">Your schedule didn't load. Check your internet connection.</p>` : staffCalHTML(sc, list, now)}`; return; }
+  $("#view").innerHTML = `${pageHead(`Hi ${esc(first)}`, "Your schedule and your hours", `<button class="btn sm" data-act="acct-signout">Sign out</button>`)}${tabs}
     <section class="panel"><div class="panel-h"><h2>Time clock</h2></div><div class="pad">${clock}</div></section>
     <section class="panel"><div class="panel-h"><h2>Your hours</h2></div><div class="pad">
       <div class="clk-row"><span>Today</span><b class="num">${hmText(todayMs)}${payLine(todayMs)}</b></div>
       <div class="clk-row"><span>This week <span class="note">(Mon to Sun)</span></span><b class="num">${hmText(th.ms)}${payLine(th.ms)}</b></div>
       <div class="clk-row"><span>Last week</span><b class="num">${hmText(last.ms)}${payLine(last.ms)}</b></div>
+      <div class="clk-row"><span>Not paid yet</span><b class="num">${hmText(unpaid)}${payLine(unpaid)}</b></div>
       <p class="note">${rate ? `Pay: ${money(rate, true)} an hour.` : "Your pay rate isn't set yet."}</p>
       ${shifts ? `<div class="sub-h">This week's shifts</div>${shifts}` : ""}</div></section>
     <section class="panel"><div class="panel-h"><h2>Your schedule</h2></div><div class="pad">${sc.err ? `<p class="note">Your schedule didn't load. Check your internet connection.</p>` : jobRows || `<p class="note">No jobs on your schedule right now.</p>`}</div></section>`;
   const st = $("#syncState"); if (st) st.textContent = "";
 }
 Object.assign(EXTRA_ACTS, {
+  "staff-tab": (t) => { S.staff.tab = t.dataset.t === "cal" ? "cal" : "today"; schedule(); },
+  "cal-mv": (t) => { const m = S.staff.month || today().slice(0, 7), d = new Date(+m.slice(0, 4), +m.slice(5, 7) - 1 + (+t.dataset.n || 0), 1); S.staff.month = ymd(d).slice(0, 7); S.staff.day = ""; schedule(); },
+  "cal-day": (t) => { S.staff.day = t.dataset.d; schedule(); },
   "clk-in": async (t) => {
     const me = staffMe(); if (!S.db || clkOpen(S.staff.clock)) return; S.staff.busy = true; t.disabled = true;
     const ms = Date.now(), e = { uid: me.uid, email: me.email, name: me.name || "", crew: (S.staff.sched || {}).crew || "", inMs: ms, outMs: 0 };
@@ -13256,7 +13303,8 @@ Object.assign(EXTRA_ACTS, {
 
 // ---------- the owner's side ----------
 // Each employee's schedule copy is kept up to date from the owner's CRM whenever the jobs or the team change: the jobs
-// with their initials on the crew, from yesterday on, without prices or the customer's phone and email.
+// with their initials on the crew, from the 1st of last month on (for the calendar), without prices or the customer's
+// phone and email.
 S.staffOwn = { members: null, docs: {}, clock: [], by: {}, subs: {}, rulesOk: null, wrote: {} };
 function staffOwnerInit(db) {
   const G = window.GIC; if (!STANDALONE || !G || !(G.me() || {}).isOwner) return;
@@ -13267,16 +13315,16 @@ function staffOwnerInit(db) {
 async function staffLoadMembers() {
   try { S.staffOwn.members = await window.GIC.members(); } catch (e) { S.staffOwn.members = S.staffOwn.members || []; }
   staffEmps().forEach(m => { if (!m.uid || S.staffOwn.subs[m.uid]) return;
-    S.staffOwn.subs[m.uid] = window.GIC.clockListen(m.uid, list => { S.staffOwn.by[m.uid] = list; S.staffOwn.clock = [].concat(...Object.values(S.staffOwn.by)); if (S.view === "settings" && S.setTab === "account") schedule(); }, () => {}); });
+    S.staffOwn.subs[m.uid] = window.GIC.clockListen(m.uid, list => { S.staffOwn.by[m.uid] = list; S.staffOwn.clock = [].concat(...Object.values(S.staffOwn.by)); if (S.view === "money") schedule(); }, () => {}); });
   staffSyncSoon(); schedule();
 }
 const shiftKey = (e) => e.uid + "/" + e.id;
 const shiftRef = (e) => S.db.collection("clock/" + e.uid + "/shifts").doc(e.id);
 const staffEmps = () => (S.staffOwn.members || []).filter(m => m.role === "employee");
 function staffJobs(crew) {
-  const from = addDays(-1);
+  const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); const from = ymd(d);
   return S.jobs.filter(j => j.kind === "job" && j.status !== "canceled" && calCrew(j.crew).includes(crew) && String(j.end || j.start || "").slice(0, 10) >= from)
-    .sort((a, b) => String(a.start).localeCompare(String(b.start))).slice(0, 80)
+    .sort((a, b) => String(a.start).localeCompare(String(b.start))).slice(0, 150)
     .map(j => ({ id: j.id, start: j.start || "", end: j.end || "", title: j.title || "", service: j.service || "", address: j.address || "", crew: j.crew || "", status: j.status || "" }));
 }
 let staffSyncT = 0;
@@ -13291,28 +13339,55 @@ async function staffSync() {
     try { await S.db.collection("staff").doc(m.email).set(Object.assign(doc, { updatedAt: new Date().toISOString() })); } catch (e) { delete S.staffOwn.wrote[m.email]; }
   }
 }
-// Settings > Account: each employee's hours this week or last, with the pay, and fixing a shift
-S.staffWeek = 0; S.staffFix = "";
-function staffHoursHTML() {
+// Money: each employee's hours this week, last week, this month or last month, with the pay; fixing a shift; and Pay,
+// which adds what's owed for the shifts not paid yet as an expense (Employee / labor) and marks those shifts paid
+S.staffPer = "week"; S.staffFix = "";
+function staffPeriod(now) {
+  const w0 = wkStart(now), d = new Date(now); d.setHours(0, 0, 0, 0); d.setDate(1);
+  const m0 = d.getTime(), m1 = new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime(), mp = new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime();
+  return { week: [w0, wkAdd(w0, 1), "This week"], lastweek: [wkAdd(w0, -1), w0, "Last week"], month: [m0, m1, "This month"], lastmonth: [mp, m0, "Last month"] }[S.staffPer] || [w0, wkAdd(w0, 1), "This week"];
+}
+function staffMoneyHTML() {
+  const G = window.GIC; if (!STANDALONE || !G || !(G.me() || {}).isOwner) return "";
   const emps = staffEmps(); if (!emps.length) return "";
-  if (S.staffOwn.rulesOk === false) return `<section class="panel"><div class="panel-h"><h2>Hours</h2></div><div class="pad"><div class="banner warn">The time clock needs the new database rules published first.</div></div></section>`;
-  const now = Date.now(), w0 = wkAdd(wkStart(now), S.staffWeek), label = S.staffWeek === 0 ? "This week" : "Last week";
+  if (S.staffOwn.rulesOk === false) return `<section class="panel"><div class="panel-h"><h2>Employee hours</h2></div><div class="pad"><div class="banner warn">The time clock needs the new database rules published first.</div></div></section>`;
+  const now = Date.now(), [p0, p1, label] = staffPeriod(now);
   const body = emps.map(m => {
-    const mine = S.staffOwn.by[m.uid] || [], wk = clkWeek(mine, w0, now), open = clkOpen(mine), rate = +m.rate || 0;
-    const rows = wk.xs.map(e => S.staffFix === shiftKey(e)
-      ? `<div class="clk-row"><span>${esc(dOf(e.inMs))}</span><span class="row"><label class="note">In <input type="time" id="fx-in" value="${esc(tIn(e.inMs))}"></label><label class="note">Out <input type="time" id="fx-out" value="${+e.outMs ? esc(tIn(e.outMs)) : ""}"></label><button class="btn sm primary" data-act="clk-fix-save" data-id="${esc(shiftKey(e))}">Save</button><button class="btn sm" data-act="clk-fix" data-id="">Cancel</button><button class="btn sm ghost danger" data-act="clk-del" data-id="${esc(shiftKey(e))}">Delete</button></span></div>`
-      : `<div class="clk-row"><span>${esc(dOf(e.inMs))} <span class="note">${esc(tOf(e.inMs))} to ${+e.outMs ? esc(tOf(e.outMs)) : "now (clocked in)"}</span></span><span class="row"><span class="num">${hmText(clkLen(e, now))}</span><button class="btn sm ghost" data-act="clk-fix" data-id="${esc(shiftKey(e))}">Fix</button></span></div>`).join("");
-    return `<div class="pad"><div class="row spread"><b>${esc(m.name || m.email)}</b><span>${open ? `<span class="pill s-scheduled">Clocked in since ${esc(tOf(open.inMs))}</span>` : ""}</span></div>
-      <div class="clk-row"><span>${label}</span><b class="num">${hmText(wk.ms)}${rate ? ` · ${money(payFor(wk.ms, rate), true)}` : ""}</b></div>${rows || `<p class="note">No shifts ${S.staffWeek === 0 ? "this week yet" : "last week"}.</p>`}</div>`;
+    const mine = S.staffOwn.by[m.uid] || [], rate = +m.rate || 0, first = String(m.name || m.email).split(/\s+/)[0], open = clkOpen(mine);
+    const xs = mine.filter(e => +e.inMs >= p0 && +e.inMs < p1).sort((a, b) => b.inMs - a.inMs), ms = xs.reduce((s, e) => s + clkLen(e, now), 0);
+    const un = mine.filter(e => +e.outMs && !e.paidAt).sort((a, b) => a.inMs - b.inMs), uMs = un.reduce((s, e) => s + clkLen(e, now), 0), uPay = payFor(uMs, rate);
+    const rows = xs.map(e => S.staffFix === shiftKey(e)
+      ? `<div class="clk-row"><span>${esc(dOf(e.inMs))}</span><span class="row" style="flex-wrap:wrap;justify-content:flex-end"><label class="note">In <input type="time" id="fx-in" value="${esc(tIn(e.inMs))}"></label><label class="note">Out <input type="time" id="fx-out" value="${+e.outMs ? esc(tIn(e.outMs)) : ""}"></label><button class="btn sm primary" data-act="clk-fix-save" data-id="${esc(shiftKey(e))}">Save</button><button class="btn sm" data-act="clk-fix" data-id="">Cancel</button><button class="btn sm ghost danger" data-act="clk-del" data-id="${esc(shiftKey(e))}">Delete</button></span></div>`
+      : `<div class="clk-row"><span>${esc(dOf(e.inMs))} ${e.paidAt ? `<span class="pill s-paid">Paid</span>` : ""}<br><span class="note">${esc(tOf(e.inMs))} to ${+e.outMs ? esc(tOf(e.outMs)) : "now (clocked in)"}</span></span><span class="row"><span class="num" style="text-align:right">${hmText(clkLen(e, now))}${rate ? `<br><span class="note">${money(payFor(clkLen(e, now), rate), true)}</span>` : ""}</span><button class="btn sm ghost" data-act="clk-fix" data-id="${esc(shiftKey(e))}">Fix</button></span></div>`).join("");
+    const pay = !un.length ? `<p class="note">Nothing waiting to be paid.</p>`
+      : !rate ? `<p class="note">${hmText(uMs)} not paid yet. Set ${esc(first)}'s hourly pay in Settings > Account to pay it.</p>`
+      : `<div class="row spread" style="flex-wrap:wrap;gap:8px;margin-top:8px"><span>Not paid yet: <b class="num">${hmText(uMs)} · ${money(uPay, true)}</b><br><span class="note">${plural(un.length, "shift")}, ${esc(fmtD(ymd(new Date(un[0].inMs))))} to ${esc(fmtD(ymd(new Date(un[un.length - 1].inMs))))}${open ? ". The shift he's on now counts once he clocks out" : ""}</span></span><button class="btn primary" data-act="clk-pay" data-uid="${esc(m.uid)}">Pay ${esc(first)} ${money(uPay, true)}</button></div>`;
+    return `<div class="pad"><div class="row spread"><b>${esc(m.name || m.email)}${rate ? ` <span class="note">${money(rate, true)} an hour</span>` : ""}</b><span>${open ? `<span class="pill s-scheduled">Clocked in since ${esc(tOf(open.inMs))}</span>` : ""}</span></div>
+      <div class="clk-row"><span>${label}</span><b class="num">${hmText(ms)}${rate ? ` · ${money(payFor(ms, rate), true)}` : ""}</b></div>${pay}
+      ${rows ? `<details${S.staffFix ? " open" : ""}><summary class="note">${plural(xs.length, "shift")} ${label.toLowerCase()}</summary>${rows}</details>` : `<p class="note">No shifts ${label.toLowerCase()}.</p>`}</div>`;
   }).join("");
-  return `<section class="panel flush"><div class="panel-h"><h2>Hours</h2><div class="chips" role="group" aria-label="Week">${[[0, "This week"], [-1, "Last week"]].map(([k, t]) => `<button data-act="clk-week" data-w="${k}" aria-pressed="${S.staffWeek === k}">${t}</button>`).join("")}</div></div>
-    <p class="note pad">Weeks run Monday to Sunday. ${esc(fmtD(ymd(new Date(w0)), { month: "short", day: "numeric" }))} to ${esc(fmtD(ymd(new Date(wkAdd(w0, 1) - 1)), { month: "short", day: "numeric" }))}.</p>${body}</section>`;
+  return `<section class="panel flush"><div class="panel-h"><h2>Employee hours</h2><div class="chips" role="group" aria-label="Period">${[["week", "This week"], ["lastweek", "Last week"], ["month", "This month"], ["lastmonth", "Last month"]].map(([k, t]) => `<button data-act="clk-per" data-p="${k}" aria-pressed="${S.staffPer === k}">${t}</button>`).join("")}</div></div>
+    ${body}<p class="note pad">Weeks run Monday to Sunday. Pay adds what's owed for every finished shift not paid yet to your business expenses as Employee / labor, and marks those shifts paid.</p></section>`;
 }
 const tIn = (ms) => { const d = new Date(ms); return pad(d.getHours()) + ":" + pad(d.getMinutes()); };
 // a time typed on the shift's own day (an out time before the in time is the next morning)
 const atDay = (baseMs, hm) => { const d = new Date(baseMs); const [h, mi] = String(hm).split(":").map(Number); d.setHours(h, mi, 0, 0); return d.getTime(); };
 Object.assign(EXTRA_ACTS, {
-  "clk-week": (t) => { S.staffWeek = +t.dataset.w || 0; S.staffFix = ""; schedule(); },
+  "clk-per": (t) => { S.staffPer = t.dataset.p || "week"; S.staffFix = ""; schedule(); },
+  "clk-pay": async (t) => {
+    const m = staffEmps().find(x => x.uid === t.dataset.uid); if (!m || !S.db) return;
+    const now = Date.now(), rate = +m.rate || 0, first = String(m.name || m.email).split(/\s+/)[0];
+    const xs = (S.staffOwn.by[m.uid] || []).filter(e => +e.outMs && !e.paidAt).sort((a, b) => a.inMs - b.inMs), ms = xs.reduce((s, e) => s + clkLen(e, now), 0), amt = payFor(ms, rate);
+    if (!xs.length || !(amt > 0)) return;
+    if (t.dataset.sure !== "1") { t.dataset.sure = "1"; t.textContent = `Tap again to pay ${money(amt, true)}`; setTimeout(() => { if (t.isConnected) { t.dataset.sure = ""; t.textContent = `Pay ${first} ${money(amt, true)}`; } }, 5000); return; }
+    t.disabled = true;
+    const id = uid("exp"), at = new Date().toISOString(), d0 = fmtD(ymd(new Date(xs[0].inMs))), d1 = fmtD(ymd(new Date(xs[xs.length - 1].inMs)));
+    const doc = { date: today(), category: "Employee / labor", vendor: m.name || m.email, note: `${m.name || first}'s hours ${d0 === d1 ? d0 : d0 + " to " + d1}: ${hmText(ms)} at ${money(rate, true)} an hour (${plural(xs.length, "shift")})`, paidWith: "", forSource: "", amount: amt, createdAt: at, staffPay: { uid: m.uid, email: m.email, ms, rate, shifts: xs.map(e => e.id) } };
+    try { await saveDoc("expenses", id, doc); for (const e of xs) await shiftRef(e).update({ paidAt: at, expenseId: id, payRate: rate }); }
+    catch (x) { t.disabled = false; return; }
+    toast(`Paid ${first} ${money(amt, true)}. It's in your business expenses.`, 8000, { label: "Undo", fn: async () => { try { await delDoc("expenses", id); for (const e of xs) await shiftRef(e).update({ paidAt: "", expenseId: "", payRate: 0 }); toast("Undone. Those shifts show as not paid."); } catch (x) {} } });
+    schedule();
+  },
   "clk-fix": (t) => { S.staffFix = t.dataset.id || ""; schedule(); },
   "clk-fix-save": async (t) => {
     const e = S.staffOwn.clock.find(x => shiftKey(x) === t.dataset.id); if (!e) return;
