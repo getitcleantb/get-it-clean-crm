@@ -63,12 +63,35 @@ service cloud.firestore {
     }
     // the view-only copy of an invoice texted to a customer (i.html): anyone with its long random key can open that one,
     // nobody can list them, and only the team can make, change or remove one
+    // A service agreement (agreement.html, on its own site) is one too: kind "agreement", made once by the team and never
+    // changed, so what the customer signs is what was sent; it can't be removed once it's signed. The customer signs it
+    // once, at sign/main: anyone with the key can make that, at the server's time, and nobody can change it.
     match /shared/{key} {
+      function signedAgreement() { return exists(/databases/$(database)/documents/shared/$(key)/sign/main); }
       allow get: if key.size() >= 24;
       allow list: if false;
-      allow create, update: if isTeam() && request.resource.data.keys().hasOnly(['kind', 'img', 'number', 'total', 'quoteId', 'createdAt', 'updatedAt'])
+      allow create, update: if isTeam() && (resource == null || resource.data.get('kind', '') == 'invoice')
+        && request.resource.data.keys().hasOnly(['kind', 'img', 'number', 'total', 'quoteId', 'createdAt', 'updatedAt'])
         && request.resource.data.kind == 'invoice' && request.resource.data.img is string && request.resource.data.img.size() < 1000000;
-      allow delete: if isTeam();
+      allow create: if isTeam() && key.size() >= 24
+        && request.resource.data.keys().hasOnly(['kind', 'doc', 'number', 'customer', 'quoteId', 'leadId', 'createdAt', 'by'])
+        && request.resource.data.kind == 'agreement' && request.resource.data.doc is string && request.resource.data.doc.size() < 200000;
+      allow delete: if isTeam() && (resource == null || resource.data.get('kind', '') != 'agreement' || !signedAgreement());
+      match /sign/{id} {
+        function signature() {
+          let d = request.resource.data;
+          return d.keys().hasOnly(['name', 'sig', 'agreed', 'at', 'ua']) && d.keys().hasAll(['name', 'sig', 'agreed', 'at'])
+            && d.name is string && d.name.size() >= 2 && d.name.size() <= 100 && d.agreed == true && d.at == request.time
+            && d.sig is string && d.sig.size() <= 200000 && d.sig.matches('data:image/png;base64,[A-Za-z0-9+/=]+')
+            && (!('ua' in d) || (d.ua is string && d.ua.size() <= 400));
+        }
+        allow get: if key.size() >= 24;
+        allow list: if false;
+        allow create: if id == 'main' && key.size() >= 24 && exists(/databases/$(database)/documents/shared/$(key))
+          && get(/databases/$(database)/documents/shared/$(key)).data.get('kind', '') == 'agreement' && signature();
+        allow update: if false;
+        allow delete: if isOwner();
+      }
     }
     // an employee's schedule (the jobs with their initials on the crew), written by the owner's CRM
     match /staff/{memberEmail} {
@@ -96,7 +119,7 @@ service cloud.firestore {
     }
     // lets the CRM check these rules are published
     match /rulesv/{v} {
-      allow read: if isTeam() && v in ['blasts1', 'texts1', 'texts2', 'staff1'];
+      allow read: if isTeam() && v in ['blasts1', 'texts1', 'texts2', 'staff1', 'agree1'];
     }
   }
 }

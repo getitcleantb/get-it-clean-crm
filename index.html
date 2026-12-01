@@ -2498,6 +2498,7 @@ const LEAD_TABS = {
     ${plansHTML(l)}
     ${cardHTML(l)}
     <section class="panel flush"><div class="panel-h"><h2>Quotes</h2></div>${qs.length ? `<div class="list">${qs.map(quoteRow).join("")}</div>` : `<div class="pad note">No quotes yet.</div>`}</section>
+    ${agLeadHTML(l)}
     <section class="panel flush"><div class="panel-h"><h2>Estimates and jobs</h2></div>${js.length ? `<div class="list">${js.map(jobRow).join("")}</div><div id="pay-box" data-keep>${payBoxFor("modal", js)}</div>` : `<div class="pad note">Nothing scheduled yet.</div>`}</section>`,
   notes: (l) => namesSoon(l) + `<section class="panel"><div class="panel-h"><h2>Notes</h2></div><textarea id="ln-notes" rows="4" placeholder="What they want, gate codes, who to ask for…" aria-label="Notes about this lead">${esc(l.notes || "")}</textarea><div class="row"><button class="btn primary" data-act="save-notes">Save notes</button></div></section>
     <section class="panel"><div class="panel-h"><h2>History</h2></div><div class="row"><input type="text" id="note-in" placeholder="Log a call, a visit, anything…" style="flex:1 1 200px" aria-label="Add to the history"><button class="btn" data-act="add-note">Add</button></div>
@@ -2922,7 +2923,7 @@ const qLabel = (q) => q.status === "sent" ? (isInvoice(q) ? "Sent invoice" : "Se
 const qPill = (q) => q.id ? `<span class="pill ${QSTAT_CLS[q.status] || ""}">${esc(qLabel(q))}</span>` : "";
 function quoteRow(q, jobPaid) {
   const l = leadById(q.leadId);
-  return `<button class="item" data-open-quote="${esc(q.id)}"><div class="main-col"><span class="t">${isInvoice(q) ? "Invoice" : "Estimate"} ${esc(q.number)} · ${esc(quoteCust(q))}</span><span class="s">${esc(fmtD(q.date, { month: "short", day: "numeric", year: "numeric" }))}${l && l.name && l.company ? " · " + esc(l.name) : ""}</span></div><div class="r"><span class="num" style="font-weight:700">${money(q.total, true)}</span>${jobPaid instanceof Set && jobPaid.has(q.id) ? `<span class="pill s-paid">Job paid</span>` : qPill(q)}</div></button>`;
+  return `<button class="item" data-open-quote="${esc(q.id)}"><div class="main-col"><span class="t">${isInvoice(q) ? "Invoice" : "Estimate"} ${esc(q.number)} · ${esc(quoteCust(q))}</span><span class="s">${esc(fmtD(q.date, { month: "short", day: "numeric", year: "numeric" }))}${l && l.name && l.company ? " · " + esc(l.name) : ""}${q.agree && q.agree.key ? (q.agree.signedAt ? " · Agreement signed" : " · Agreement not signed yet") : ""}</span></div><div class="r"><span class="num" style="font-weight:700">${money(q.total, true)}</span>${jobPaid instanceof Set && jobPaid.has(q.id) ? `<span class="pill s-paid">Job paid</span>` : qPill(q)}</div></button>`;
 }
 VIEWS.quotes = () => {
   const qs = S.quotes.slice().sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.number || "").localeCompare(a.number || ""));
@@ -3009,6 +3010,7 @@ function quoteEditorHTML() {
       <div id="q-fit"></div>
       <div id="q-acts" class="stack">${quoteActsHTML()}</div>
       <div id="q-text"></div>
+      <div id="q-agree"></div>
       <div id="q-status-line" class="note"></div>
       <div class="qfoot"><div class="qtotal"><span>Total</span><span class="num" id="q-total"></span></div><button class="btn primary big" data-act="q-save">Save</button></div>
     </div>
@@ -3017,7 +3019,7 @@ function quoteEditorHTML() {
 }
 function quoteActsHTML() {
   const l = leadById(QD.leadId); const inv = isInvoice(QD);
-  const send = `<div class="qsec"><span class="lab">Send it</span><div class="actions"><button class="btn" data-act="q-pdf">Download PDF</button><button class="btn" data-act="q-png">Picture (to text)</button><button class="btn" data-act="q-email" ${l && l.dnc ? "disabled" : ""}>Email as Gmail draft</button>${STANDALONE ? `<button class="btn" data-act="ti-open" ${l && l.dnc ? "disabled" : ""}>Text ${inv ? "invoice" : "estimate"}</button>` : ""}</div>${l && l.dnc ? `<p class="note">${esc(leadName(l))} is marked do not contact, so emailing${STANDALONE ? " and texting are" : " is"} off.</p>` : ""}</div>`;
+  const send = `<div class="qsec"><span class="lab">Send it</span><div class="actions"><button class="btn" data-act="q-pdf">Download PDF</button><button class="btn" data-act="q-png">Picture (to text)</button><button class="btn" data-act="q-email" ${l && l.dnc ? "disabled" : ""}>Email as Gmail draft</button>${STANDALONE ? `<button class="btn" data-act="ti-open" ${l && l.dnc ? "disabled" : ""}>Text ${inv ? "invoice" : "estimate"}</button>` : ""}${STANDALONE && !inv ? (() => { const a = (S.quotes.find(x => x.id === QD.id) || QD).agree; return `<button class="btn" data-act="ag-open" ${l && l.dnc ? "disabled" : ""}>Service agreement${a && a.key ? (a.signedAt ? " · signed" : " · not signed yet") : ""}</button>`; })() : ""}</div>${l && l.dnc ? `<p class="note">${esc(leadName(l))} is marked do not contact, so emailing${STANDALONE ? " and texting are" : " is"} off.</p>` : ""}</div>`;
   if (!QD.id) return send;
   const opts = inv ? [["draft", "Draft"], ["sent", "Sent"], ["paid", "Paid"]] : [["draft", "Draft"], ["sent", "Sent"], ["accepted", "Accepted"], ["declined", "Declined"]];
   const cur = QD.status || "draft";
@@ -3181,6 +3183,8 @@ async function saveQuoteNow(silent) {
   ["rvTap", "rvTo", "rvOff", "rvHow", "rvDone", "rvAt"].forEach(f => { delete doc[f]; });
   // nor its follow-up texts (estfu.js, and the texting script)
   delete doc.etx; delete doc.etxNo;
+  // nor its service agreement (agree.js): saved only when a link is made or it's signed, and a copy never has one
+  delete doc.agree;
   // so is its status, once it's saved: Sent, Accepted and so on are saved by quoteStatusNow, and an editor opened before
   // another device marked it Accepted doesn't put it back to Sent
   if (!isNew) delete doc.status;
@@ -13178,6 +13182,240 @@ function fbConnRow() {
   const st = fbState(), p = { none: ["s-lost", "Not connected"], old: ["due", "Needs the new code"], check: ["s-quoted", fbSheetState() === "none" ? "Checking the key" : "Checking"], bad: ["due", "Has a problem"], ok: ["s-scheduled", "Connected"] }[st], s = S.fbStatus || {}, n = (fbKeyState() === "ok" ? +s.n || 0 : 0) + (fbSheetState() === "ok" ? +(S.fbSheet || {}).n || 0 : 0);
   return `<div class="item static flow"><div class="main-col"><span class="t">Facebook / Meta lead ads</span><span class="s">${st === "ok" ? `${n ? plural(n, "lead") + " brought in" : "Connected. New form entries come in as New Meta leads"}${fbDripOn() ? " · follow-up texts on" : ""}` : "New entries on your Facebook and Instagram lead forms come in as New Meta leads"}</span></div><div class="r"><span class="row"><span class="pill ${p[0]}">${p[1]}</span>${fbOwner() ? `<button class="btn sm" data-stab="meta">${st === "none" ? "Set up" : "Open"}</button>` : ""}</span></div></div>`;
 }
+// ---------- SERVICE AGREEMENTS (elias, 2026-12-01) ----------
+// "I want you to make a service agreement I'll be able to send to him with a link. Please make it professional and make
+// it so he could sign it electronically ... If he decides to cancel before the second service, he would just pay the 10%
+// reoccurring service discount back. Once he gets both visits done, he has the option of renewing ... Make it a super
+// light service agreement." Then: "Make sure this service agreement part can be made for other clients as well, not just
+// Ron", "I'd rather it not go to the CRM", and "I want whatever he signs to be linked to the CRM ... the agreement is
+// attached to the lead in the CRM" so he can pull it up any time.
+// So any estimate has Service agreement: it makes the agreement from that estimate as saved (the customer, the property,
+// its lines, a discount line as the plan discount, how often and how many visits), with elias's light wording, and a link
+// with a long random key. The customer opens it on its own site (getitcleantb.github.io/sign: agreement.html, no CRM code,
+// no login), reads it, signs (typed name, and a drawn signature or the typed name in handwriting, and I agree), once.
+//   shared/{key}             kind "agreement", doc (the agreement as made, JSON: its wording is saved, so a later change
+//                            here never changes one already sent), number, customer, quoteId, leadId, createdAt, by.
+//                            The rules let anyone with the key open it, nobody list them, and the team make one but never
+//                            change it; it can't be removed once it's signed.
+//   shared/{key}/sign/main   name, sig (PNG), agreed, at (the server's time), ua: made once by the customer, never changed.
+//   quotes/{id}.agree        key, at, by, every, visits, first, doc, and once it's signed: signedAt, signedName, sig, ua
+//                            (a copy of the signed agreement kept with the estimate, so it's in the CRM and its backups).
+// Signed shows on the estimate, in the lead's Quotes & jobs (View opens the signed copy, which prints or saves as a PDF)
+// and in its history. Nothing is sent by the CRM: Text it opens Quo with the message typed, and elias sends it.
+const AG_SITE = () => (window.GIC_CONFIG && window.GIC_CONFIG.agreeSite) || "https://getitcleantb.github.io/sign/";
+const agUrl = (key) => AG_SITE() + "#k=" + key;
+// the CRM's own copy of the page, to look at one (no sign box)
+const agViewUrl = (key) => new URL("agreement.html", location.href.replace(/[?#].*$/, "")).href + "#k=" + key + "&view=1";
+const AG_BIZ = () => ({ name: BUSINESS.name, address: "3858 Keystone Way, Palm Harbor, FL 34685", phone: BUSINESS.phone, email: BUSINESS.email, signer: "Elias Loubani", role: "Owner" });
+const AG_EVERY = [1, 2, 3, 4, 6, 12];
+const AG_RULES_MSG = "Agreement links need the newest database rules, and they aren't published yet.";
+let AG = null; // the box: { q (the editor copy it's for), mode "form" | "made", body, ask (asking before a new link) }
+["ag-name", "ag-addr", "ag-every", "ag-visits", "ag-first", "ag-body", "ag-link"].forEach(id => LIVE_IDS.add(id));
+const agLive = (q) => (q && q.id && S.quotes.find(x => x.id === q.id)) || null;
+const agOf = (q) => { const a = q && q.agree; return a && a.key ? a : null; };
+const agMoney = (n) => money(Math.round((Number(n) || 0) * 100) / 100, true);
+const AG_WORD = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+const agEveryText = (e) => ({ 1: "every month", 2: "every 2 months, 6 times a year", 3: "every 3 months, 4 times a year", 4: "every 4 months, 3 times a year", 6: "every 6 months, twice a year", 12: "once a year" })[e] || `every ${e} months`;
+const agGap = (e) => e === 1 ? "a month" : e === 12 ? "a year" : `${e} months`;
+function agLongDate(s) { const d = parseD(s); return d && !isNaN(d) ? d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }) : ""; }
+const agWhen = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }); };
+// the estimate's lines: the ones that cost something, and the ones taken off (the plan discount)
+function agLines(q) {
+  const ls = (q.items || []).filter(isLine).map(i => ({ s: String(i.service || "").trim() || String(i.description || "").trim(), d: String(i.service || "").trim() ? String(i.description || "").trim() : "", qty: Number(i.qty) || 1, amt: (Number(i.price) || 0) * (Number(i.qty) || 1) }));
+  const plus = ls.filter(x => x.amt > 0), minus = ls.filter(x => x.amt < 0);
+  const regular = plus.reduce((a, x) => a + x.amt, 0), disc = -minus.reduce((a, x) => a + x.amt, 0);
+  const m = minus.map(x => /(\d+(?:\.\d+)?)\s*%/.exec(x.s + " " + x.d)).find(Boolean);
+  const pct = minus.length ? (m ? +m[1] : Math.round(disc / (regular || 1) * 1000) / 10) : 0;
+  return { plus, minus, regular, disc, plan: regular - disc, pct };
+}
+// what the form starts with: the customer, where, and how often the estimate says (every 6 months unless it says otherwise)
+function agStart(q) {
+  const l = leadById(q.leadId), a = agOf(agLive(q) || q);
+  const addr0 = l ? [l.address, l.city].map(x => String(x || "").trim()).filter(Boolean).join(", ") : ((q.billTo || []).slice(1).find(x => /\d/.test(x) && /[a-z]/i.test(x) && !/@/.test(x) && digits(x).length < 10) || "");
+  const addr = addr0 && !/\b(FL|Florida)\b/i.test(addr0) ? addr0 + ", FL" : addr0;
+  const txt = [q.notes].concat((q.items || []).map(i => i.service + " " + i.description)).join(" ");
+  const n = /every\s+(\d{1,2})\s+months?/i.exec(txt);
+  let every = n ? +n[1] : /twice a year|semi-?annual/i.test(txt) ? 6 : /quarterly/i.test(txt) ? 3 : /\bmonthly\b|every month/i.test(txt) ? 1 : /once a year|\bannual|\byearly/i.test(txt) ? 12 : 6;
+  if (!AG_EVERY.includes(every)) every = 6;
+  const job = q.id && typeof bookedFrom === "function" ? bookedFrom(q.id) : null;
+  return { name: (l ? l.company || l.name : (q.billTo || [])[0]) || "", addr, every: a ? a.every || every : every, visits: a ? a.visits || 2 : every >= 6 ? 2 : Math.round(12 / every), first: a ? a.first || "" : job ? String(job.start || "").slice(0, 10) : "" };
+}
+// the agreement itself, from the estimate as saved and the form (elias's light version, 2026-12-01)
+function agBuild(q, f) {
+  const L = agLines(q), biz = AG_BIZ(), nm = f.name, fn = nm.split(/\s+/)[0] && !(leadById(q.leadId) || {}).company ? nm.split(/\s+/)[0] : nm;
+  const v = f.visits, e = f.every, gap = agGap(e), two = v === 2;
+  if (!L.plus.length || L.regular <= 0 || L.plan <= 0) return { err: "Add the services and prices to the estimate first." };
+  const rest = two ? `the second is about ${gap} later` : `each visit after that is about ${gap} after the one before`;
+  const first = f.first ? `The first plan visit is on ${agLongDate(f.first)}, and ${rest}.` : `The first plan visit is on a date set together with ${fn}, and ${rest}.`;
+  const pct = String(L.pct).replace(/\.0$/, "");
+  const blocks = [
+    { h: "Parties and property" },
+    { p: [["This agreement is between "], [biz.name, 1], [` (${[biz.address, biz.phone, biz.email].filter(Boolean).join(", ")}) and `], [nm, 1], [" (the customer) for the property at "], [f.addr, 1], [`. It goes with estimate #${q.number}.`]] },
+    { h: "Services each visit" },
+    { p: L.plus.length === 1 ? "Every visit includes the service below." : `Every visit includes all ${AG_WORD[L.plus.length] || L.plus.length} services below.` },
+    { table: { head: ["Service", "Regular price"], num: [1], rows: L.plus.map(x => [{ t: x.s + (x.qty > 1 ? ` (${x.qty})` : ""), s: x.d }, agMoney(x.amt)]), foot: [["Total at regular prices", agMoney(L.regular)]] } },
+    { h: "Plan price" }
+  ];
+  if (L.disc > 0) blocks.push({ p: `As a service plan customer, ${fn} gets a ${pct}% recurring service discount on every visit.` });
+  blocks.push({ table: { head: ["", "Amount"], num: [1], rows: [["Regular price per visit", agMoney(L.regular)]].concat(L.minus.map(x => [x.s, agMoney(x.amt)]), [[{ b: "Plan price per visit" }, { b: agMoney(L.plan) }], [e * v === 12 ? `Plan price per year (${v} visits)` : `Plan price for all ${v} visits`, agMoney(L.plan * v)]]) } });
+  blocks.push({ p: two ? "The plan price stays the same for both visits." : "The plan price stays the same for every visit." });
+  blocks.push({ h: "Schedule" }, { p: `Visits happen ${agEveryText(e)}. ${first} ${biz.name} confirms each date by text a few days ahead, and either side can move a visit by up to two weeks.` });
+  blocks.push({ h: "Payment" }, { p: `Payment of ${agMoney(L.plan)} is due when each visit is finished. ${fn} receives an invoice for every visit. No payment is due in advance.` });
+  blocks.push({ h: "Canceling and renewing" }, { ul: [
+    `The plan covers ${v} visits, about ${gap} apart.`,
+    L.disc > 0 ? (two ? `${fn} can cancel at any time. If the plan is canceled before the second visit, ${fn} pays back the ${pct}% recurring service discount from the first visit (${agMoney(L.disc)}). Nothing else is owed.`
+      : `${fn} can cancel at any time. If the plan is canceled before the last visit, ${fn} pays back the ${pct}% recurring service discount from each visit already done (${agMoney(L.disc)} a visit). Nothing else is owed.`)
+      : `${fn} can cancel at any time. Nothing is owed for visits not done yet.`,
+    two ? `After both visits are done, ${fn} can choose to renew the plan for another 2 visits.` : `After all ${v} visits are done, ${fn} can choose to renew the plan for another ${v} visits.`
+  ] });
+  blocks.push({ h: "Signing" }, { p: `${fn} can sign this agreement online. A typed name and electronic signature count the same as signing on paper.` });
+  return { doc: { v: 1, title: "Service Agreement", number: String(q.number || ""), issued: today(), customer: nm, first: fn, biz, blocks,
+    bothText: "By signing, both sides agree to the plan above.",
+    agreeText: "I have read this agreement and I agree to it. I agree to sign it electronically, and my electronic signature counts the same as signing on paper." }, L };
+}
+// the text that goes with the link (typed into Quo; elias sends it)
+function agBody(q, url) {
+  const l = leadById(q.leadId), first = (l && String(l.name || "").trim().split(/\s+/)[0]) || "there";
+  return `Hi ${first}, this is ${BUSINESS.owner} with ${BUSINESS.name}. Here's the service agreement for your plan. You can read it and sign it online here: ${url}`;
+}
+const agPhone = (q) => { const l = leadById(q.leadId); return (l && !l.phoneBad && leadPhone(l)) || phonesOf((q.billTo || []).join(" ")).find(p => !(l && l.phoneBad && p === leadPhone(l))) || ""; };
+const agQuoPhone = (to, body) => { const from = S.textSender && S.textSender.number; return `openphone://message?number=${encodeURIComponent(e164(to))}${from ? `&from=${encodeURIComponent(from)}` : ""}&text=${encodeURIComponent(body)}`; };
+const agQuoWeb = (to, body) => `https://my.quo.com/?handlerUrl=${encodeURIComponent(`sms:${e164(to)}?body=${encodeURIComponent(body)}`)}`;
+function agGoHTML(q, a) {
+  const to = e164(agPhone(q)), bl = to ? txBlocked(to) : "", body = AG.body || agBody(q, agUrl(a.key));
+  if (!to) return `<p class="note">No cell number on their lead, so copy the link and send it another way.</p>`;
+  if (bl) return `<p class="note">${esc(bl)} Don't text them from your phone either.</p>`;
+  return tiTouch() ? `<a class="btn" id="ag-quo" href="${esc(agQuoPhone(to, body))}">Text it in Quo</a>` : `<a class="btn" id="ag-web" href="${esc(agQuoWeb(to, body))}" target="_blank" rel="noopener">Text it in Quo</a>`;
+}
+function agBoxHTML() {
+  if (!AG || !QD || AG.q !== QD) return "";
+  const live = agLive(QD), a = agOf(live), head = `<div class="row spread"><b>Service agreement</b><button class="btn sm ghost" data-act="ag-close">Close</button></div>`;
+  AG.shown = a ? a.key + "|" + (a.signedAt || "") : "";
+  if (a && AG.mode !== "form") {
+    const url = agUrl(a.key), l = leadById(QD.leadId);
+    if (!AG.body) AG.body = agBody(QD, url);
+    if (a.signedAt) return `<div class="panel stack ag-box" id="ag-box">${head}
+      <p><span class="pill s-paid">Signed</span> by <b>${esc(a.signedName || "the customer")}</b> on ${esc(agWhen(a.signedAt))}.</p>
+      <div class="row"><a class="btn primary" href="${esc(agViewUrl(a.key))}" target="_blank" rel="noopener">View signed agreement</a></div>
+      <p class="note">It opens the signed copy, which you can print or save as a PDF. It's also on ${l ? esc(leadName(l)) + "'s lead, under Quotes & jobs" : "this estimate"}.</p></div>`;
+    const ph = agPhone(QD);
+    return `<div class="panel stack ag-box" id="ag-box">${head}
+      <p class="note">Not signed yet. Made ${esc(agWhen(a.at))}.</p>
+      <label class="f full">Link for ${esc(l ? leadName(l) : "the customer")}<input type="text" id="ag-link" readonly value="${esc(url)}"></label>
+      <div class="row"><button class="btn primary" data-act="ag-copy">Copy link</button><a class="btn" href="${esc(agViewUrl(a.key))}" target="_blank" rel="noopener">View it</a></div>
+      <label class="f full">Message${ph ? ` to ${esc(fmtPhone(ph))}` : ""}<textarea id="ag-body" rows="4">${esc(AG.body)}</textarea></label>
+      <div class="row" id="ag-go">${agGoHTML(QD, a)}</div>
+      <p class="note">${tiTouch() ? "Text it in Quo opens Quo with this message typed to their number. Tap Send there." : "Text it in Quo opens Quo in a new tab with this message typed to their number. Press Enter there to send it."} Nothing goes out until you send it.</p>
+      ${AG.ask ? `<div class="row"><span class="note">Make a new one? This link stops working.</span><button class="btn sm danger" data-act="ag-new-yes">Make a new one</button><button class="btn sm" data-act="ag-new-no">Keep this one</button></div>` : `<div class="row"><button class="btn sm ghost" data-act="ag-new">Make a new one</button><span class="note">If something on it needs changing: fix the estimate, then make a new one.</span></div>`}</div>`;
+  }
+  const f = AG.f || agStart(QD), L = agLines(QD), rules = S.agRules === false ? `<div class="banner warn">${esc(AG_RULES_MSG)}</div>` : "";
+  const sum = L.plus.length ? `Per visit: ${agMoney(L.regular)} regular${L.minus.map(x => `, ${esc(x.s)} ${agMoney(x.amt)}`).join("")}, so ${agMoney(L.plan)} with the plan.${L.disc > 0 ? ` If they cancel before the last visit, they pay back the discount from each visit done (${agMoney(L.disc)} a visit).` : " There's no discount line, so canceling costs them nothing."}` : "Add the services and prices to the estimate first.";
+  return `<div class="panel stack ag-box" id="ag-box">${head}${rules}
+    <p class="note">A link they open to read the agreement and sign it online. It's made from this estimate as you save it: the customer, the services and prices, and a discount line as the plan discount.</p>
+    <div class="form">
+      <label class="f full">Customer's name<input type="text" id="ag-name" value="${esc(f.name)}" autocomplete="off"></label>
+      <label class="f full">Property address<input type="text" id="ag-addr" value="${esc(f.addr)}" autocomplete="off"></label>
+      <label class="f">How often<select id="ag-every">${AG_EVERY.map(n => `<option value="${n}"${n === +f.every ? " selected" : ""}>${n === 1 ? "Every month" : n === 12 ? "Once a year" : `Every ${n} months`}</option>`).join("")}</select></label>
+      <label class="f">Visits in the plan<input type="number" id="ag-visits" min="2" max="24" step="1" value="${esc(f.visits)}"></label>
+      <label class="f full">First visit (leave it blank if it isn't set yet)<input type="date" id="ag-first" value="${esc(f.first)}"></label>
+    </div>
+    <p class="note" id="ag-sum">${sum}</p>
+    <div class="row"><button class="btn primary" data-act="ag-make">${a ? "Make the new link" : "Make the link"}</button>${a ? `<button class="btn" data-act="ag-new-no">Keep the old one</button>` : ""}</div></div>`;
+}
+function agRefresh() { const b = $("#q-agree"); if (b) b.innerHTML = agBoxHTML(); }
+function agForm() {
+  const g = (id) => ($("#" + id) || {}).value || "";
+  return { name: g("ag-name").replace(/\s+/g, " ").trim(), addr: g("ag-addr").replace(/\s+/g, " ").trim(), every: +g("ag-every") || 6, visits: Math.max(2, Math.min(24, Math.round(+g("ag-visits") || 2))), first: /^\d{4}-\d\d-\d\d$/.test(g("ag-first")) ? g("ag-first") : "" };
+}
+function agRulesCheck() {
+  if (!STANDALONE || !S.db || S.agRules !== undefined) return;
+  S.agRules = null;
+  S.db.collection("rulesv").doc("agree1").get().then(() => { S.agRules = true; }, (e) => { S.agRules = e && e.code === "revoked" ? false : undefined; }).then(() => { if (AG) agRefresh(); });
+}
+EXTRA_ACTS["ag-open"] = () => {
+  if (!QD) return; readQuoteHeader();
+  AG = { q: QD, mode: agOf(agLive(QD)) ? "made" : "form", body: "" }; agRulesCheck(); agRefresh();
+  const b = $("#ag-box"); if (b && b.scrollIntoView) b.scrollIntoView({ block: "nearest" });
+};
+EXTRA_ACTS["ag-close"] = () => { AG = null; agRefresh(); };
+EXTRA_ACTS["ag-new"] = () => { if (!AG) return; AG.ask = true; agRefresh(); };
+EXTRA_ACTS["ag-new-no"] = () => { if (!AG) return; AG.ask = false; AG.mode = "made"; AG.f = null; agRefresh(); };
+EXTRA_ACTS["ag-new-yes"] = () => { if (!AG) return; AG.ask = false; AG.mode = "form"; AG.f = null; agRefresh(); };
+EXTRA_ACTS["ag-copy"] = async () => {
+  const a = AG && agOf(agLive(QD)); if (!a) return; const url = agUrl(a.key);
+  try { await navigator.clipboard.writeText(url); toast("Link copied"); }
+  catch (e) { const i = $("#ag-link"); if (i) { i.focus(); i.select(); } toast("Couldn't copy it here. The link is selected: copy it from the box."); }
+};
+EXTRA_ACTS["ag-make"] = async (t) => {
+  if (!AG || AG.q !== QD) return;
+  const f = AG.f = agForm();
+  if (f.name.length < 2) { toast("Type the customer's name"); return; }
+  if (f.addr.length < 4) { toast("Type the property address"); return; }
+  readQuoteHeader();
+  if (isInvoice(QD)) { toast("A service agreement is made from an estimate"); return; }
+  const l0 = leadById(QD.leadId); if (l0 && l0.dnc) { toast(`${leadName(l0)} is marked do not contact`); return; }
+  t.disabled = true;
+  try {
+    // saved first: the agreement is made from the estimate as it's saved
+    const q = QD;
+    if (!(await saveQuote(true)) || q !== QD || !q.id) return;
+    if (S.dirty) { toast("The estimate changed while it was saving. Tap Make the link again."); return; }
+    const snap = JSON.parse(JSON.stringify(q)), b = agBuild(snap, f);
+    if (b.err) { toast(b.err); return; }
+    const key = tiNewKey(), now = new Date().toISOString(), doc = JSON.stringify(b.doc);
+    try { await tiWithin(window.GIC.setDocAck("shared", key, { kind: "agreement", doc, number: String(snap.number || ""), customer: f.name, quoteId: snap.id, leadId: snap.leadId || "", createdAt: now, by: S.myId || "" }), 30000); }
+    catch (e) { if (/revoked|permission/.test(String(e && e.code))) { S.agRules = false; toast(AG_RULES_MSG, 7000); agRefresh(); } else toast("Couldn't make the link. Check your connection and try again.", 6000); return; }
+    S.agRules = true;
+    const old = agOf(agLive(snap)), agree = { key, at: now, by: S.myId || "", every: f.every, visits: f.visits, first: f.first, doc, signedAt: "", signedName: "", sig: "", ua: "" };
+    await saveDoc("quotes", snap.id, { agree, updatedAt: now }, true);
+    if (QD && QD.id === snap.id) { QD.agree = agree; syncQuoteChrome(); }
+    // the old link stops working (one that's signed stays: the rules keep it)
+    if (old && old.key !== key && !old.signedAt) delDoc("shared", old.key).catch(() => {});
+    const l = leadById(snap.leadId);
+    if (l) await saveDoc("leads", l.id, { activity: activity(l, "quote", `Service agreement made for estimate ${snap.number}${old && !old.signedAt ? " (the old link stopped working)" : ""}`), updatedAt: now }, true).catch(() => {});
+    if (AG && AG.q === q) { AG.mode = "made"; AG.f = null; AG.body = agBody(snap, agUrl(key)); agRefresh(); }
+    toast("Link made. Copy it, or text it in Quo.", 5000);
+    agWatch();
+  } finally { t.disabled = false; }
+};
+// Text it in Quo: Quo opens as the link's own tap, with what's typed in the box
+document.addEventListener("input", (e) => {
+  if (!AG || !e.target || e.target.id !== "ag-body") return;
+  AG.body = e.target.value; const a = agOf(agLive(QD)), g = $("#ag-go"); if (a && g) g.innerHTML = agGoHTML(QD, a);
+});
+document.addEventListener("input", (e) => { if (AG && e.target && /^ag-(name|addr|every|visits|first)$/.test(e.target.id || "")) AG.f = agForm(); });
+document.addEventListener("change", (e) => { if (AG && e.target && /^ag-(every|visits|first)$/.test(e.target.id || "")) AG.f = agForm(); });
+// a different customer or type: the box is for what was there, so it closes
+document.addEventListener("change", (e) => { if (AG && e.target && ["q-lead", "q-type"].includes(e.target.id)) { AG = null; agRefresh(); } });
+
+// ---- signed: watched while the CRM is open, on every team login (the first to see it records it) ----
+const agSubs = {}, agDone = {};
+function agWatch() {
+  if (!STANDALONE || !S.db) return;
+  const want = new Set(S.quotes.map(q => agOf(q)).filter(a => a && !a.signedAt).map(a => a.key));
+  Object.keys(agSubs).forEach(k => { if (!want.has(k)) { try { agSubs[k](); } catch (e) {} delete agSubs[k]; } });
+  want.forEach(k => { if (agSubs[k]) return; try { agSubs[k] = S.db.doc("shared/" + k + "/sign/main").onSnapshot(d => { if (d.exists) agSigned(k, d.data() || {}); }, () => {}); } catch (e) {} });
+  // the open box follows a signature recorded on another device
+  if (AG && QD && AG.q === QD && AG.mode === "made") { const a = agOf(agLive(QD)); if ((a ? a.key + "|" + (a.signedAt || "") : "") !== AG.shown) { syncQuoteChrome(); agRefresh(); } }
+}
+async function agSigned(key, d) {
+  const q = S.quotes.find(x => agOf(x) && x.agree.key === key); if (!q || q.agree.signedAt || agDone[key]) return;
+  const sig = String(d.sig || ""); if (!/^data:image\/png;base64,/.test(sig)) return;
+  agDone[key] = true;
+  const at = String(d.at || new Date().toISOString()), name = String(d.name || "").slice(0, 100);
+  try { await saveDoc("quotes", q.id, { agree: Object.assign({}, q.agree, { signedAt: at, signedName: name, sig, ua: String(d.ua || "").slice(0, 300) }) }, true); }
+  catch (e) { agDone[key] = false; return; }
+  const l = leadById(q.leadId), txt = `Service agreement for estimate ${q.number} signed by ${name}`;
+  if (l && !(l.activity || []).some(x => x.text === txt)) await saveDoc("leads", l.id, { activity: activity(l, "quote", txt), updatedAt: new Date().toISOString() }, true).catch(() => {});
+  toast(`${name || (l ? leadName(l) : "The customer")} signed the service agreement`, 8000);
+  if (QD && QD.id === q.id) { syncQuoteChrome(); if (AG) agRefresh(); }
+}
+// on the lead's Quotes & jobs: each agreement, signed or not, with View
+function agLeadHTML(l) {
+  const list = S.quotes.filter(q => q.leadId === l.id && agOf(q)).sort((a, b) => String(b.agree.at).localeCompare(String(a.agree.at)));
+  if (!list.length) return "";
+  return `<section class="panel flush"><div class="panel-h"><h2>Service agreements</h2></div><div class="list">${list.map(q => { const a = q.agree; return `<div class="item static flow"><div class="main-col"><span class="t">Estimate ${esc(q.number)} · ${a.signedAt ? "Signed" : "Not signed yet"}</span><span class="s">${a.signedAt ? `Signed by ${esc(a.signedName || "the customer")} on ${esc(agWhen(a.signedAt))}` : `Made ${esc(agWhen(a.at))}`}</span></div><div class="r">${a.signedAt ? `<span class="pill s-paid">Signed</span>` : ""}<a class="btn sm" href="${esc(agViewUrl(a.key))}" target="_blank" rel="noopener">${a.signedAt ? "View signed agreement" : "View"}</a></div></div>`; }).join("")}</div></section>`;
+}
 // ---------- EMPLOYEE LOGIN: schedule and time clock (elias, 2026-11-29) ----------
 // "I want to create a new login for one of my employees, Adam ... all he's going to be able to see is his schedule,
 // when he's scheduled to work, and the ability to clock in and out, and the timer counts how long he's clocked in and
@@ -13894,7 +14132,7 @@ async function init() {
     const sub = (coll, key) => db.collection(coll).onSnapshot(snap => {
       S[key] = snap.docs.map(d => Object.assign({ id: d.id }, d.data())); loaded[key] = true;
       const all = loaded.leads && loaded.quotes && loaded.jobs; if (all) { S.dataReady = true; applyCarried(); sweepEstimates(); efuSwitch(); healJobLeads(); paySweep(); }
-      schedule(); if (key === "leads" || key === "quotes" || key === "jobs") refreshLeadModal(); if (key === "jobs") { refreshBook(); staffSyncSoon(); } if (key === "jobs" || key === "quotes" || key === "leads") calSweepSoon(); // bookings, and estimate follow-ups (estfu.js)
+      schedule(); if (key === "leads" || key === "quotes" || key === "jobs") refreshLeadModal(); if (key === "quotes") agWatch(); if (key === "jobs") { refreshBook(); staffSyncSoon(); } if (key === "jobs" || key === "quotes" || key === "leads") calSweepSoon(); // bookings, and estimate follow-ups (estfu.js)
       if (key === "leads") { autoPromote(); sweepMeta(); if (S.sweepAngi) S.sweepAngi(); if (S.blastPromote) S.blastPromote(); if (S.txBlockSync && (!snap.fromCache || S.leads.length)) S.txBlockSync(); }
       if (all && S.pendingOpen && leadById(S.pendingOpen) && !$("#modal").innerHTML) {
         const pid = S.pendingOpen, pt = S.pendingOpenTab; S.pendingOpen = null; S.pendingOpenTab = null; openLead(pid, pt || undefined);

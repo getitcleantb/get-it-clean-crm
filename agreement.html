@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Service agreement · Get It Clean Tampa Bay</title>
+<!-- A service agreement made from an estimate in the CRM (agree.js; elias, 2026-12-01: "a service agreement I'll be able
+     to send to him with a link ... so he could sign it electronically"). The customer's link opens this same page on its
+     own site (getitcleantb.github.io/sign), away from the CRM; the CRM opens this copy to show one (#k=...&view=1).
+     It reads one shared/{key} document (kind "agreement"), which the database rules let anyone with the long random key
+     open, and the customer signs it once: shared/{key}/sign/main, which the rules let anyone with the key make but nobody
+     change. Nothing else in the CRM can be reached from here. What it shows is the agreement as it was made (its wording
+     is saved with it), so a later change to the CRM never changes an agreement already sent or signed. -->
+<style>
+  :root { --bg: #eef1f7; --paper: #fff; --ink: #14213d; --muted: #5b6475; --line: #dde2ec; --soft: #f5f7fb; --accent: #1d43d8; --good: #17794a; --goodbg: #e8f5ee; --bad: #b42318; --page-ink: #14213d; --page-muted: #5b6475; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0f1420; --page-ink: #e8ecf4; --page-muted: #a3acbd; } }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--page-ink); font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  main { max-width: 780px; margin: 0 auto; padding: 20px 16px 40px; }
+  .paper { background: var(--paper); color: var(--ink); border-radius: 12px; padding: 32px 36px; box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 8px 24px rgba(20,33,61,.06); }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; border-bottom: 2px solid var(--ink); padding-bottom: 16px; margin-bottom: 8px; }
+  .top img { width: 190px; height: auto; display: block; }
+  .top .who { text-align: right; color: var(--muted); font-size: 14px; line-height: 1.45; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 20px 0 2px; letter-spacing: -.01em; }
+  .sub { color: var(--muted); margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 26px 0 8px; padding-top: 14px; border-top: 1px solid var(--line); }
+  p { margin: 0 0 10px; }
+  ul { margin: 0 0 10px; padding-left: 22px; } li { margin: 0 0 6px; }
+  table { width: 100%; border-collapse: collapse; margin: 6px 0 12px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; background: var(--soft); }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  td .s { display: block; color: var(--muted); font-size: 14px; margin-top: 2px; }
+  tr.tot td { font-weight: 700; border-bottom: 0; border-top: 2px solid var(--ink); }
+  .note { color: var(--muted); }
+  .sigs { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 10px; }
+  .sigbox { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-height: 150px; display: flex; flex-direction: column; }
+  .sigbox .lab { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
+  .sigbox .ink { flex: 1; display: flex; align-items: flex-end; min-height: 70px; border-bottom: 1px solid var(--ink); margin: 6px 0 8px; }
+  .sigbox .ink img { max-width: 100%; max-height: 90px; display: block; }
+  .script { font-family: "Snell Roundhand", "Segoe Script", "Apple Chancery", "Brush Script MT", "URW Chancery L", cursive; font-size: 34px; line-height: 1.1; padding-bottom: 4px; color: #1b2a5a; }
+  .sigbox .name { font-weight: 600; }
+  .sigbox .when { color: var(--muted); font-size: 14px; }
+  .wait { color: var(--muted); font-style: italic; padding-bottom: 6px; }
+  .banner { border-radius: 10px; padding: 14px 16px; margin: 0 0 16px; background: var(--goodbg); color: var(--good); border: 1px solid #b9e2cb; }
+  .banner b { display: block; font-size: 18px; margin-bottom: 2px; }
+  .msg { background: var(--paper); color: var(--ink); border-radius: 12px; padding: 16px 20px; margin: 0 0 16px; }
+  .sign { margin-top: 18px; background: var(--paper); color: var(--ink); border-radius: 12px; padding: 24px 36px 28px; box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 8px 24px rgba(20,33,61,.06); }
+  .sign h2 { border-top: 0; padding-top: 0; margin-top: 0; font-size: 20px; }
+  label.f, div.f { display: block; font-weight: 600; margin: 14px 0 6px; }
+  input[type=text] { width: 100%; font: inherit; font-size: 17px; padding: 12px; border: 1px solid #b9c1d1; border-radius: 8px; color: var(--ink); background: #fff; }
+  input[type=text]:focus, .pad:focus-visible { outline: 3px solid rgba(29,67,216,.35); outline-offset: 1px; border-color: var(--accent); }
+  .seg { display: inline-flex; border: 1px solid #b9c1d1; border-radius: 8px; overflow: hidden; margin: 2px 0 8px; }
+  .seg button { font: inherit; font-size: 15px; padding: 8px 14px; border: 0; background: #fff; color: var(--ink); cursor: pointer; min-height: 42px; }
+  .seg button + button { border-left: 1px solid #b9c1d1; }
+  .seg button[aria-pressed="true"] { background: var(--ink); color: #fff; }
+  .padwrap { position: relative; }
+  .pad { display: block; width: 100%; height: 170px; border: 1px solid #b9c1d1; border-radius: 8px; background: #fff; touch-action: none; cursor: crosshair; }
+  .padline { position: absolute; left: 16px; right: 16px; bottom: 38px; border-bottom: 1px dashed #c5ccd9; pointer-events: none; }
+  .padhint { position: absolute; left: 16px; bottom: 12px; color: #8a93a6; font-size: 14px; pointer-events: none; }
+  .typed { border: 1px solid #b9c1d1; border-radius: 8px; height: 170px; display: flex; align-items: center; padding: 0 18px; overflow: hidden; background: #fff; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 20px; border-radius: 8px; border: 1px solid #b9c1d1; background: #fff; color: var(--ink); font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+  .btn.sm { min-height: 38px; padding: 0 14px; font-size: 15px; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-size: 17px; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .check { display: flex; gap: 10px; align-items: flex-start; margin: 16px 0 4px; font-size: 16px; }
+  .check input { width: 22px; height: 22px; margin: 2px 0 0; flex: none; accent-color: var(--accent); }
+  .err { color: var(--bad); font-weight: 600; margin: 10px 0 0; }
+  .after { margin-top: 16px; }
+  footer { color: var(--page-muted); font-size: 15px; padding: 18px 4px 0; }
+  footer a { color: inherit; }
+  [hidden] { display: none !important; }
+  @media (max-width: 620px) {
+    main { padding: 12px 10px 32px; }
+    .paper, .sign { padding: 22px 16px; border-radius: 10px; }
+    .top img { width: 150px; } .top .who { text-align: left; }
+    h1 { font-size: 24px; }
+    .sigs { grid-template-columns: 1fr; }
+    th, td { padding: 8px 6px; }
+  }
+  @media print {
+    body { background: #fff; color: #000; font-size: 12pt; }
+    main { max-width: none; padding: 0; }
+    .paper { box-shadow: none; border-radius: 0; padding: 0; }
+    .sign, .after, footer, .noprint, .banner, .msg { display: none !important; }
+    h2 { break-after: avoid; } tr, .sigbox { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div id="box"><div class="msg"><p class="note">Loading your agreement…</p></div></div>
+  <footer>Questions? Call or text Elias at <a href="tel:+17272541391">727-254-1391</a>.</footer>
+</main>
+<script src="config.js"></script>
+<script>
+(function () {
+  "use strict";
+  window.addEventListener("hashchange", function () { location.reload(); }); // another agreement's link opened here
+  var box = document.getElementById("box");
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function say(t) { box.innerHTML = ""; var d = el("div", "msg"); d.appendChild(el("p", "note", t)); box.appendChild(d); }
+  var m = /(?:^#|&)k=([A-Za-z0-9_-]{24,64})(?:&|$)/.exec(location.hash || ""), key = m && m[1];
+  // the CRM's own look at one: no sign box (the owner never signs for the customer by mistake)
+  var viewOnly = /(?:^#|&)view=1(?:&|$)/.test(location.hash || "");
+  if (!key) { say("This link isn't complete. Ask Get It Clean Tampa Bay to send it again."); return; }
+  var c = window.GIC_CONFIG || {}, f = c.firebase || {}, emu = c.emulator;
+  if (!f.projectId) { say("Couldn't load your agreement. Try again later."); return; }
+  var base = (emu ? "http://" + emu.host + ":" + emu.port : "https://firestore.googleapis.com") + "/v1/projects/" + encodeURIComponent(f.projectId) + "/databases/(default)/documents";
+  var q = !emu && f.apiKey ? "?key=" + encodeURIComponent(f.apiKey) : "";
+  var docName = "projects/" + f.projectId + "/databases/(default)/documents/shared/" + key + "/sign/main";
+
+  // ---- reading ----
+  function plain(v) {
+    if (!v) return null;
+    if ("stringValue" in v) return v.stringValue; if ("booleanValue" in v) return v.booleanValue; if ("timestampValue" in v) return v.timestampValue;
+    if ("integerValue" in v) return Number(v.integerValue); if ("doubleValue" in v) return v.doubleValue;
+    return null;
+  }
+  function getDoc(path) {
+    return fetch(base + "/" + path + q, { cache: "no-store" }).then(function (r) {
+      if (r.status === 404) return null;
+      if (!r.ok) return Promise.reject(r.status);
+      return r.json().then(function (d) { var o = {}, x = (d && d.fields) || {}; Object.keys(x).forEach(function (k) { o[k] = plain(x[k]); }); return o; });
+    });
+  }
+  function okSig(s) { return s && typeof s.name === "string" && /^data:image\/png;base64,[A-Za-z0-9+\/=]+$/.test(s.sig || "") ? s : null; }
+  var A = null, SIG = null, justSigned = false, already = false;
+  getDoc("shared/" + key).then(function (d) {
+    if (!d || d.kind !== "agreement") throw 404;
+    var a; try { a = JSON.parse(d.doc || ""); } catch (e) { a = null; }
+    if (!a || a.v !== 1 || !Array.isArray(a.blocks)) throw 404;
+    A = a;
+    return getDoc("shared/" + key + "/sign/main").catch(function () { return null; });
+  }).then(function (s) { SIG = okSig(s); render(); }).catch(function (s) {
+    say(s === 404 || s === 403 ? "This agreement link isn't available anymore. Ask Get It Clean Tampa Bay to send it again." : "Couldn't load your agreement. Check your connection and try again.");
+  });
+
+  // ---- showing it ----
+  var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  function longDate(s) { var x = /^(\d{4})-(\d\d)-(\d\d)/.exec(String(s || "")); return x ? MONTHS[+x[2] - 1] + " " + (+x[3]) + ", " + x[1] : ""; }
+  function when(iso) {
+    var d = new Date(iso); if (isNaN(d)) return "";
+    try { return d.toLocaleString("en-US", { timeZone: "America/New_York", month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }).replace(/, (\d{1,2}:\d\d)/, " at $1") + " Eastern"; }
+    catch (e) { return d.toString(); }
+  }
+  // a paragraph: plain words, or runs of [words, bold]
+  function para(tag, v) {
+    var p = el(tag);
+    if (Array.isArray(v)) v.forEach(function (r) { if (!Array.isArray(r)) return; if (r[1]) p.appendChild(el("b", null, String(r[0] || ""))); else p.appendChild(document.createTextNode(String(r[0] || ""))); });
+    else p.textContent = String(v || "");
+    return p;
+  }
+  // a table cell: words, { t, s } (a name with a line under it), or { b } (bold)
+  function cell(tag, v, num) {
+    var td = el(tag, num ? "num" : null);
+    if (v && typeof v === "object") { if (v.b != null) td.appendChild(el("b", null, String(v.b))); else { td.appendChild(el("span", null, String(v.t || ""))); if (v.s) td.appendChild(el("span", "s", String(v.s))); } }
+    else td.textContent = String(v == null ? "" : v);
+    return td;
+  }
+  function table(t) {
+    var tb = el("table"), num = t.num || [];
+    if (t.head) { var tr = el("tr"); t.head.forEach(function (h, i) { tr.appendChild(cell("th", h, num.indexOf(i) >= 0)); }); var th = el("thead"); th.appendChild(tr); tb.appendChild(th); }
+    var body = el("tbody");
+    (t.rows || []).forEach(function (r) { var tr = el("tr"); r.forEach(function (v, i) { tr.appendChild(cell("td", v, num.indexOf(i) >= 0)); }); body.appendChild(tr); });
+    (t.foot || []).forEach(function (r) { var tr = el("tr", "tot"); r.forEach(function (v, i) { tr.appendChild(cell("td", v, num.indexOf(i) >= 0)); }); body.appendChild(tr); });
+    tb.appendChild(body); return tb;
+  }
+  function render() {
+    var a = A, biz = a.biz || {};
+    box.innerHTML = "";
+    if (SIG && justSigned) { var bn = el("div", "banner"); bn.setAttribute("role", "status"); bn.appendChild(el("b", null, "Signed. Thank you" + (a.first ? ", " + a.first : "") + "!")); bn.appendChild(el("span", null, "Your copy is below. Use Print or save as PDF to keep it.")); box.appendChild(bn); }
+    if (SIG && already) { var al = el("div", "msg"); al.appendChild(el("p", "note", "This agreement was already signed, so your copy is below.")); box.appendChild(al); }
+    var paper = el("article", "paper"); paper.id = "doc";
+    var top = el("div", "top"), logo = el("img"); logo.src = "icons/logo.png"; logo.alt = biz.name || "Get It Clean Tampa Bay"; top.appendChild(logo);
+    var who = el("div", "who"); [biz.address, biz.phone, biz.email].forEach(function (x) { if (x) { who.appendChild(document.createTextNode(String(x))); who.appendChild(el("br")); } }); top.appendChild(who);
+    paper.appendChild(top);
+    paper.appendChild(el("h1", null, a.title || "Service Agreement"));
+    paper.appendChild(el("p", "sub", [a.number ? "Estimate #" + a.number : "", longDate(a.issued)].filter(Boolean).join(" · ")));
+    a.blocks.forEach(function (b) {
+      if (!b || typeof b !== "object") return;
+      if (b.h != null) paper.appendChild(el("h2", null, String(b.h)));
+      else if (b.p != null) paper.appendChild(para("p", b.p));
+      else if (b.note != null) { var n = para("p", b.note); n.className = "note"; paper.appendChild(n); }
+      else if (Array.isArray(b.ul)) { var ul = el("ul"); b.ul.forEach(function (x) { ul.appendChild(para("li", x)); }); paper.appendChild(ul); }
+      else if (b.table) paper.appendChild(table(b.table));
+    });
+    // the signatures: theirs (once signed), and the business's, given when the agreement was sent
+    paper.appendChild(el("h2", null, "Signatures"));
+    paper.appendChild(el("p", null, a.bothText || "By signing, both sides agree to the plan above."));
+    var sigs = el("div", "sigs");
+    var cu = el("div", "sigbox"); cu.id = "sig-customer"; cu.appendChild(el("span", "lab", "Customer"));
+    var ink = el("div", "ink");
+    if (SIG) { var im = el("img"); im.src = SIG.sig; im.alt = "Signature of " + SIG.name; ink.appendChild(im); }
+    else ink.appendChild(el("span", "wait", "Not signed yet"));
+    cu.appendChild(ink); cu.appendChild(el("span", "name", SIG ? SIG.name : (a.customer || "")));
+    if (SIG) cu.appendChild(el("span", "when", "Signed electronically " + when(SIG.at)));
+    sigs.appendChild(cu);
+    var bz = el("div", "sigbox"); bz.appendChild(el("span", "lab", biz.name || "Get It Clean Tampa Bay"));
+    var ink2 = el("div", "ink"); ink2.appendChild(el("span", "script", biz.signer || "")); bz.appendChild(ink2);
+    bz.appendChild(el("span", "name", (biz.signer || "") + (biz.role ? ", " + biz.role : "")));
+    if (a.issued) bz.appendChild(el("span", "when", "Signed " + longDate(a.issued)));
+    sigs.appendChild(bz); paper.appendChild(sigs);
+    box.appendChild(paper);
+    if (SIG || viewOnly) {
+      var af = el("div", "row after noprint"), pr = el("button", "btn primary", "Print or save as PDF"); pr.type = "button"; pr.id = "sg-print"; pr.onclick = function () { window.print(); }; af.appendChild(pr); box.appendChild(af);
+      if (justSigned || already) window.scrollTo(0, 0);
+    } else box.appendChild(signForm(a));
+  }
+
+  // ---- signing ----
+  function signForm(a) {
+    var s = el("section", "sign noprint"); s.id = "sign";
+    s.appendChild(el("h2", null, "Sign this agreement"));
+    s.appendChild(el("p", "note", "Read the agreement above, then type your full name and sign below."));
+    var lab = el("label", "f", "Your full name"); lab.setAttribute("for", "sg-name"); s.appendChild(lab);
+    var nm = el("input"); nm.type = "text"; nm.id = "sg-name"; nm.autocomplete = "name"; nm.maxLength = 100; nm.placeholder = "First and last name"; s.appendChild(nm);
+    s.appendChild(el("div", "f", "Your signature"));
+    var seg = el("div", "seg"); seg.setAttribute("role", "group"); seg.setAttribute("aria-label", "How to sign");
+    var bDraw = el("button", null, "Draw it"), bType = el("button", null, "Use my typed name"); bDraw.type = bType.type = "button"; bDraw.id = "sg-draw"; bType.id = "sg-type";
+    seg.appendChild(bDraw); seg.appendChild(bType); s.appendChild(seg);
+    var wrap = el("div", "padwrap"), pad = el("canvas", "pad"); pad.id = "sg-pad"; pad.tabIndex = 0; pad.setAttribute("role", "img"); pad.setAttribute("aria-label", "Signature box: draw your signature with your finger or mouse");
+    wrap.appendChild(pad); wrap.appendChild(el("div", "padline")); var hint = el("div", "padhint", "Sign here with your finger or mouse"); wrap.appendChild(hint); s.appendChild(wrap);
+    var typed = el("div", "typed"); typed.hidden = true; var tScript = el("span", "script"); typed.appendChild(tScript); s.appendChild(typed);
+    var clr = el("button", "btn sm", "Clear"); clr.type = "button"; clr.id = "sg-clear"; var crow = el("div", "row"); crow.appendChild(clr); s.appendChild(crow);
+    var ck = el("label", "check"), cb = el("input"); cb.type = "checkbox"; cb.id = "sg-agree"; ck.appendChild(cb);
+    ck.appendChild(el("span", null, a.agreeText || "I have read this agreement and I agree to it. I agree to sign it electronically, and my electronic signature counts the same as signing on paper."));
+    s.appendChild(ck);
+    var go = el("button", "btn primary", "Sign the agreement"); go.type = "button"; go.id = "sg-go"; go.disabled = true;
+    var grow = el("div", "row"); grow.appendChild(go); s.appendChild(grow);
+    var err = el("p", "err"); err.id = "sg-err"; err.setAttribute("role", "alert"); err.hidden = true; s.appendChild(err);
+
+    var mode = "draw", inked = false, ctx = null, drawing = false, last = null;
+    function size() {
+      var r = pad.getBoundingClientRect(), dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+      if (!r.width) return;
+      var keep = inked && ctx ? pad.toDataURL() : null;
+      pad.width = Math.round(r.width * dpr); pad.height = Math.round(r.height * dpr);
+      ctx = pad.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.lineWidth = 2.6; ctx.strokeStyle = "#14213d"; ctx.fillStyle = "#14213d";
+      if (keep) { var im = new Image(); im.onload = function () { ctx.drawImage(im, 0, 0, r.width, r.height); }; im.src = keep; }
+    }
+    function pt(e) { var r = pad.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+    pad.addEventListener("pointerdown", function (e) { if (!ctx) size(); if (!ctx) return; e.preventDefault(); drawing = true; last = pt(e); try { pad.setPointerCapture(e.pointerId); } catch (x) {} ctx.beginPath(); ctx.arc(last.x, last.y, 1.3, 0, Math.PI * 2); ctx.fill(); });
+    pad.addEventListener("pointermove", function (e) { if (!drawing) return; e.preventDefault(); var p = pt(e); if (Math.abs(p.x - last.x) + Math.abs(p.y - last.y) < 0.5) return; ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(p.x, p.y); ctx.stroke(); last = p; mark(); });
+    ["pointerup", "pointercancel"].forEach(function (t) { pad.addEventListener(t, function () { drawing = false; }); });
+    function mark() { if (!inked) { inked = true; hint.hidden = true; check(); } }
+    clr.onclick = function () { inked = false; hint.hidden = false; size(); check(); };
+    function setMode(mo) {
+      mode = mo; bDraw.setAttribute("aria-pressed", String(mo === "draw")); bType.setAttribute("aria-pressed", String(mo === "type"));
+      wrap.hidden = mo !== "draw"; typed.hidden = mo !== "type"; crow.hidden = mo !== "draw";
+      if (mo === "draw" && !ctx) setTimeout(size, 0);
+      check();
+    }
+    bDraw.onclick = function () { setMode("draw"); }; bType.onclick = function () { setMode("type"); };
+    function name() { return nm.value.replace(/\s+/g, " ").trim(); }
+    function check() {
+      tScript.textContent = name() || "Type your name above";
+      go.disabled = !(name().length >= 2 && cb.checked && (mode === "type" || inked));
+    }
+    nm.addEventListener("input", check); cb.addEventListener("change", check);
+    var lastW = 0; window.addEventListener("resize", function () { var w = pad.getBoundingClientRect().width; if (mode === "draw" && w && Math.abs(w - lastW) > 1) { lastW = w; size(); } });
+    setTimeout(function () { setMode("draw"); lastW = pad.getBoundingClientRect().width; }, 0);
+
+    // the signature as a picture: what was drawn, or the typed name in handwriting
+    function picture() {
+      var W = 600, H, out = document.createElement("canvas"), o;
+      if (mode === "draw") {
+        var r = pad.getBoundingClientRect(); H = Math.max(80, Math.min(400, Math.round(W * r.height / Math.max(1, r.width))));
+        out.width = W; out.height = H; o = out.getContext("2d"); o.drawImage(pad, 0, 0, W, H);
+      } else {
+        H = 150; out.width = W; out.height = H; o = out.getContext("2d");
+        var fam = '"Snell Roundhand", "Segoe Script", "Apple Chancery", "Brush Script MT", "URW Chancery L", cursive', fs = 64;
+        o.fillStyle = "#1b2a5a"; o.textBaseline = "alphabetic";
+        do { o.font = fs + "px " + fam; fs -= 4; } while (o.measureText(name()).width > W - 30 && fs > 18);
+        o.fillText(name(), 14, H - 42);
+      }
+      return out.toDataURL("image/png");
+    }
+    function fail(t) { err.textContent = t; err.hidden = false; go.textContent = "Sign the agreement"; check(); }
+    go.onclick = function () {
+      if (go.disabled) return;
+      err.hidden = true; go.disabled = true; go.textContent = "Signing…";
+      var sig; try { sig = picture(); } catch (x) { fail("Couldn't save your signature here. Try Use my typed name instead."); return; }
+      if (sig.length > 190000) { fail("That signature is too big to save. Tap Clear and sign again."); return; }
+      var body = { writes: [{ update: { name: docName, fields: { name: { stringValue: name() }, sig: { stringValue: sig }, agreed: { booleanValue: true }, ua: { stringValue: String(navigator.userAgent || "").slice(0, 300) } } },
+        currentDocument: { exists: false }, updateTransforms: [{ fieldPath: "at", setToServerValue: "REQUEST_TIME" }] }] };
+      fetch(base + ":commit" + q, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+        .then(function (r) { return r.ok; }, function () { return false; })
+        .then(function (ok) {
+          return getDoc("shared/" + key + "/sign/main").catch(function () { return null; }).then(function (sd) {
+            var s2 = okSig(sd);
+            if (s2) { SIG = s2; justSigned = ok; already = !ok; render(); return; }
+            fail(ok ? "Your signature was sent, but this page couldn't load it back. Reload the page to check it went through." : "Couldn't sign it. Check your connection and try again. If it keeps happening, call or text Elias at 727-254-1391.");
+          });
+        });
+    };
+    return s;
+  }
+})();
+</script>
+</body>
+</html>
