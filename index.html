@@ -8266,7 +8266,7 @@ function ibGo(id, leadId) {
 // with "Reply STOP to opt out." Blasts only send 8 AM to 8 PM Eastern (Florida's limits), and none in vacation mode.
 const TX_ON = () => STANDALONE && !!window.GIC;
 // 3: appointment reminders and re-clean texts (autotext.js). Texting works with 2; only the automatic texts need 3.
-const TEXT_SENDER_VERSION = 33, TEXT_SENDER_MIN = 2;
+const TEXT_SENDER_VERSION = 34, TEXT_SENDER_MIN = 2;
 const TX_STOP_LINE = "Reply STOP to opt out.";
 const TX_MAX = 1500; // characters in one text (Quo takes 1,600)
 S.texts = []; S.textBlasts = []; S.textRuns = {}; S.textSender = null; S.textOut = {}; S.textKey = null; S.textRulesOk = null;
@@ -10860,6 +10860,8 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
           const amt = +l.value > 0 ? "$" + Math.round(+l.value).toLocaleString("en-US") : "", what = [].concat(l.services || []).filter(x => typeof x === "string").slice(0, 2).join(", ");
           send("deals", (l.won.who ? l.won.who + " closed a deal" : "A deal closed"), [l.name || l.company || "A customer", what, amt].filter(Boolean).join(" · "), "./?open=lead&id=" + encodeURIComponent(l.id));
         });
+      // a service agreement a customer just signed (agreements() found it)
+      (ctx.signed || []).forEach(a => send("agreements", (a.name || "A customer") + " signed the service agreement", ["Estimate " + a.number, "signed " + a.when].filter(Boolean).join(" · "), a.leadId ? "./?open=lead&id=" + encodeURIComponent(a.leadId) : "./"));
       // a deal is remembered for as long as the search can still find it, so the newest one isn't sent again a day later
       Object.keys(seen).forEach(k => { if (k.slice(k.indexOf("|") + 1) <= low) delete seen[k]; }); setProp("won", seen);
       st.wonAt = top > now.toISOString() ? now.toISOString() : top;
@@ -10869,6 +10871,41 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
         F.patch("private/push", { tested: { at: now.toISOString(), for: p.test.at, sent: n, err: n ? "" : st.pushErr || "" } }, ["tested"]);
       }
     } catch (err) { st.pushErr = String((err && err.message) || err).slice(0, 200); }
+  }
+  // Service agreements (agree.js): the customer signs on the sign page, which saves shared/<key>/sign/main. The signature
+  // is copied onto the estimate here too, with a line in the lead's history, so it's kept even when no CRM is open. Each
+  // one signed in the last 2 days is a notification once, whether this or an open CRM recorded it first.
+  function agreements(now) {
+    const was = prop("agreed", {}), seen = {}, out = [], iso = now.toISOString();
+    F.query("quotes", [["agree.at", "GREATER_THAN", new Date(now.getTime() - 400 * DAY).toISOString()]], 100, ["number", "leadId", "billTo", "agree.key", "agree.signedAt", "agree.signedName"]).forEach(q => {
+      const a = q.agree || {}, key = String(a.key || "");
+      if (!/^[A-Za-z0-9_-]{24,64}$/.test(key)) return;
+      let at = String(a.signedAt || ""), name = String(a.signedName || "");
+      if (!at) {
+        const d = F.get("shared/" + key + "/sign/main"), sig = d ? String(d.sig || "") : "";
+        if (!/^data:image\/png;base64,/.test(sig)) return;
+        at = String(d.at || iso); name = String(d.name || "").slice(0, 100);
+        // only if the estimate wasn't saved since it was read (then it's looked at again next time)
+        if (!F.patch("quotes/" + q.id, { agree: { signedAt: at, signedName: name, sig: sig, ua: String(d.ua || "").slice(0, 300) } }, ["agree.signedAt", "agree.signedName", "agree.sig", "agree.ua"], q._t)) return;
+        try { agreeNote(q, name, iso); } catch (e) { console.error("Service agreements: " + e); }
+      }
+      seen[key] = was[key] || now.getTime();
+      if (!was[key] && now.getTime() - Date.parse(at) < 2 * DAY) out.push({ name: name || String((q.billTo || [])[0] || ""), number: String(q.number || ""), leadId: String(q.leadId || ""), when: agWhenET(new Date(Date.parse(at) || now.getTime())) });
+    });
+    setProp("agreed", seen);
+    return out;
+  }
+  // "Dec 1, 10:32 AM", Eastern
+  function agWhenET(t) {
+    const a = Utilities.formatDate(t, TZ, "MM dd H m").split(" ").map(Number), h = a[2];
+    return ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][a[0] - 1] + " " + a[1] + ", " + (h % 12 || 12) + ":" + String(a[3]).padStart(2, "0") + " " + (h < 12 ? "AM" : "PM");
+  }
+  // the line in the lead's history, as the CRM writes it (once)
+  function agreeNote(q, name, iso) {
+    const l = q.leadId ? F.get("leads/" + q.leadId) : null; if (!l) return;
+    const txt = "Service agreement for estimate " + q.number + " signed by " + name;
+    if ((l.activity || []).some(x => x && x.text === txt)) return;
+    F.patch("leads/" + l.id, { activity: [{ at: iso, type: "quote", text: txt }].concat((l.activity || []).slice(0, 199)), updatedAt: iso }, ["activity", "updatedAt"], l._t);
   }
   // the name on the lead with this number (written the usual ways), else the number
   function whoIs(p) {
@@ -10927,6 +10964,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
       ctx.news = []; ctx.rv = [];
       sync(cfg, st, now, ctx);
       try { etxReplied(now, ctx); } catch (e) { console.error("Estimate texts: " + e); }
+      try { ctx.signed = agreements(now); } catch (e) { console.error("Service agreements: " + e); }
       pushes(st, now, ctx);
       if (!st.backfilled) { backfill(cfg, st, now, ctx); if (st.backfilled) st.backfilledPn = cfg.pn; }
       pollDelivery(cfg, now);
@@ -12135,6 +12173,7 @@ if (TX_ON()) {
       ${script}
       ${pushRow("texts", "New texts", "When a customer texts your business number: who it is and what they wrote.")}
       ${pushRow("deals", "Closed deals", "When a lead moves to Won / Scheduled: who closed it (EL, AL or TL), the customer and the amount.")}
+      ${pushRow("agreements", "Signed agreements", "When a customer signs a service agreement: who signed it and the estimate number.")}
       ${typeof fbState === "function" && fbState() !== "none" ? pushRow("leads", "New Facebook leads", "When someone fills in the form on one of your Facebook or Instagram ads: who it is, what they want cleaned and the city.") : ""}
       ${typeof payState === "function" && payState() !== "none" ? pushRow("cards", "Card payments", "When a customer saves a card on file, and when a card is charged or doesn't go through.") : ""}
       <h3>This device</h3>${device}
@@ -12158,7 +12197,7 @@ if (TX_ON()) {
     },
     "push-kind": async (t) => {
       const k = t.dataset.k, on = !(S.push && S.push[k] === false);
-      try { await pushSave(x => { x[k] = !on; }); toast(`${k === "texts" ? "New texts" : k === "cards" ? "Card payments" : k === "leads" ? "New Facebook leads" : "Closed deals"}: notifications ${on ? "off" : "on"}`); schedule(); } catch (e) { toast("Couldn't save. Check your internet connection and try again."); }
+      try { await pushSave(x => { x[k] = !on; }); toast(`${k === "texts" ? "New texts" : k === "cards" ? "Card payments" : k === "leads" ? "New Facebook leads" : k === "agreements" ? "Signed agreements" : "Closed deals"}: notifications ${on ? "off" : "on"}`); schedule(); } catch (e) { toast("Couldn't save. Check your internet connection and try again."); }
     },
     "push-test": async () => {
       // the texting script sends it, so it has to have the new code first (a button that does nothing reads as broken)
