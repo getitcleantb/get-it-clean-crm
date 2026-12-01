@@ -2893,8 +2893,9 @@ async function bookAppt(l, kind, f, statusEl) {
     // Every booked job tells the owner's phone (elias, 2026-11-11: "make sure notifications come through when I book
     // jobs"). The notification goes out for a lead's won = { at, who }, which until now was only set on the move into
     // Won / Scheduled, so a job for someone already there or in Done (Carole's second job, 11/9) sent nothing. A deal
-    // closed in the last 30 minutes (Accepted, then Book the job) isn't marked again: still one notification.
-    if (kind === "job") { const w = Date.parse((l.won || {}).at || ""); if (!(w && Math.abs(Date.now() - w) < 30 * 60000)) upd.won = { at: new Date().toISOString(), who: dealWho(), by: S.myId || "" }; }
+    // closed in the last 30 minutes (Accepted, then Book the job) isn't marked again: still one notification. That's
+    // only the same sale: a job for a different estimate than the deal just marked is its own (Ron, 2026-12-01).
+    if (kind === "job") { const lw = l.won || {}, w = Date.parse(lw.at || ""), same = !lw.q || !job.quoteId || lw.q === job.quoteId; if (!(w && Math.abs(Date.now() - w) < 30 * 60000 && same)) upd.won = { at: new Date().toISOString(), who: dealWho(), by: S.myId || "", q: job.quoteId || "", amt: +job.amount || 0 }; }
     let txt = `${kind === "visit" ? "Estimate" : "Job"} scheduled for ${fmtDT(start)}${job.eventId ? " (on Google Calendar)" : ""}`;
     if (isOutreach(l)) { Object.assign(upd, PROMOTE()); txt += " · moved from outreach to Leads"; }
     if (calErr || job.calPending) txt += " · going on Google Calendar when it's connected";
@@ -3257,6 +3258,9 @@ async function quoteStatusNow(s) {
       if (s === "sent") { if ((open && l.stage !== "selling") || (l.stage === "lost" && !l.dnc)) upd.stage = "selling"; }
       if (s === "declined" && open) { upd.stage = "lost"; const fu = endFollowUp(l, upd); if (fu) upd.activity[0].text += " · " + fu; }
       if (s === "accepted" && (open || l.stage === "lost")) upd.stage = "scheduled";
+      // every accepted estimate is a closed deal on the owner's phone, once (elias, 2026-12-01: Ron's $1,700 plan,
+      // accepted 28 minutes after his $150 gutter estimate, sent nothing): marked with this estimate and its total
+      if (s === "accepted" && (l.won || {}).q !== q0.id) upd.won = { at: now, who: dealWho(), by: S.myId || "", q: q0.id, amt: +q0.total || 0 };
     }
     if (isOutreach(l)) Object.assign(upd, PROMOTE());
     await saveDoc("leads", l.id, upd, true);
@@ -10857,7 +10861,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
           const k = l.id + "|" + l.won.at; if (String(l.won.at) > top) top = String(l.won.at);
           if (seen[k]) return; seen[k] = now.getTime();
           if (["scheduled", "completed", "paid"].indexOf(l.stage) < 0) return;
-          const amt = +l.value > 0 ? "$" + Math.round(+l.value).toLocaleString("en-US") : "", what = [].concat(l.services || []).filter(x => typeof x === "string").slice(0, 2).join(", ");
+          const v = +l.won.amt > 0 ? +l.won.amt : +l.value, amt = v > 0 ? "$" + Math.round(v).toLocaleString("en-US") : "", what = [].concat(l.services || []).filter(x => typeof x === "string").slice(0, 2).join(", ");
           send("deals", (l.won.who ? l.won.who + " closed a deal" : "A deal closed"), [l.name || l.company || "A customer", what, amt].filter(Boolean).join(" · "), "./?open=lead&id=" + encodeURIComponent(l.id));
         });
       // a service agreement a customer just signed (agreements() found it)
