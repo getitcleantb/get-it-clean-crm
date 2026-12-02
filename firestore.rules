@@ -26,6 +26,10 @@ service cloud.firestore {
     match /{coll}/{docId} {
       allow read, write: if isTeam() && coll in ['leads', 'quotes', 'jobs', 'expenses'];
     }
+    // commercial outreach (Outreach page): the owner's alone, like the blasts
+    match /{coll}/{docId} {
+      allow read, write: if isOwner() && coll in ['olead', 'ocamp', 'otpl', 'omsg', 'oreply', 'ostat', 'osup'];
+    }
     // texts: crew can queue a text typed in the CRM (sent by the owner's texting script), mark texts read, and take back
     // one of their own that's still waiting. Nobody can mark a text canceled once the script has picked it up.
     match /texts/{docId} {
@@ -51,9 +55,9 @@ service cloud.firestore {
     // or save another settings document dressed up as one
     match /settings/{docId} {
       allow read: if isTeam();
-      allow create, update: if isOwner() || (isCrew() && !docId.matches('blast.*')
-        && !(request.resource.data.get('kind', '') in ['blast', 'blastrun', 'blastout', 'sender', 'pause', 'textblast', 'textrun', 'textout', 'textsender']));
-      allow delete: if isOwner() || (isCrew() && !docId.matches('blast.*'));
+      allow create, update: if isOwner() || (isCrew() && !docId.matches('blast.*') && !docId.matches('outreach.*')
+        && !(request.resource.data.get('kind', '') in ['blast', 'blastrun', 'blastout', 'sender', 'pause', 'textblast', 'textrun', 'textout', 'textsender', 'outreach', 'outreachrun']));
+      allow delete: if isOwner() || (isCrew() && !docId.matches('blast.*') && !docId.matches('outreach.*'));
     }
     // the texting service's key and the card payment records: only the owner (and the owner's texting script) can see
     // them. The Stripe key (private/paykey) and the Facebook key (private/metakey) go in from the owner's login and are read back only by the script.
