@@ -14005,7 +14005,9 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
   // ---- unsubscribe link (only once the script is deployed as a web app) ----
   function secret() { let s = P.getProperty("UNSUB_SECRET"); if (!s) { s = Utilities.getUuid() + Utilities.getUuid(); P.setProperty("UNSUB_SECRET", s); } return s; }
   const tokenOf = (id) => id + "." + hex(Utilities.computeHmacSha256Signature(String(id), secret())).slice(0, 24);
-  function webUrl() { try { const u = ScriptApp.getService().getUrl(); return u && /^https:\/\//.test(u) ? u : ""; } catch (e) { return ""; } }
+  // the web app's address. Google hands back a "/dev" address (it only opens for the owner, signed in) when this runs
+  // from the editor or on the timer, so the real "/exec" one is kept in the script properties (WEB_URL).
+  function webUrl() { const ok = (u) => !!u && /^https:\/\/script\.google\.com\/.*\/exec$/.test(u); const p = P.getProperty("WEB_URL"); if (ok(p)) return p; try { const u = ScriptApp.getService().getUrl(); return ok(u) ? u : ""; } catch (e) { return ""; } }
   const unsubFor = (l, s) => { const u = s.unsubLink ? webUrl() : ""; return u ? u + "?u=" + encodeURIComponent(tokenOf(l.id)) : ""; };
 
   // ---- counts per day (ostat/<day>) ----
@@ -14440,7 +14442,8 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
     const r = UrlFetchApp.fetch("https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=" + encodeURIComponent(WEB.apiKey || ""), { method: "post", contentType: "application/json", payload: JSON.stringify({ idToken: String(idToken) }), muteHttpExceptions: true });
     if (r.getResponseCode() !== 200) return "";
     let u = null; try { u = (JSON.parse(r.getContentText()).users || [])[0]; } catch (e) {}
-    const email = u && u.email && u.emailVerified !== false ? String(u.email).toLowerCase() : "";
+    // the same test as the CRM's database rules: the login's email (Firebase keeps one account per email)
+    const email = u && u.email && !u.disabled ? String(u.email).toLowerCase() : "";
     if (email) cache.put(key, email, 600);
     return email;
   }
@@ -14499,7 +14502,7 @@ function orSeedTemplates() {
     steps: [{ thread: "new", subject: t.subject, body: t.body, alts: [] }].concat(OR_FOLLOW.map(f => ({ thread: f.thread, subject: f.subject || "", body: f.body, alts: [] }))) } }));
 }
 // ---- the Outreach page (owner only) ----
-const OR_VERSION = 3;
+const OR_VERSION = 4;
 const OR_PARTS = (t) => { const o = {}; new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }).formatToParts(t).forEach(p => { if (p.type !== "literal") o[p.type] = +p.value; }); return { y: o.year, m: o.month, d: o.day, h: o.hour === 24 ? 0 : o.hour, mi: o.minute }; };
 const ORC = outreachCore(OR_PARTS);
 const OR_STATUS = [["new", "New Lead"], ["ready", "Ready to Contact"], ["contacted", "Contacted"], ["scheduled", "Follow-Up Scheduled"], ["replied", "Replied"], ["later", "Check Back Later"], ["interested", "Interested"], ["quote", "Quote Requested"], ["estimate", "Estimate Sent"], ["won", "Won"], ["lost", "Lost"], ["notint", "Not Interested"], ["unsub", "Unsubscribed"], ["bounced", "Bounced"]];
