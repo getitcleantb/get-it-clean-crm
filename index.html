@@ -732,16 +732,43 @@ html.gated, html.gated body { overflow: hidden; }
   const pad = (n) => String(n).padStart(2, "0");
   const ymd = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
   const range = () => { const a = new Date(); a.setMonth(a.getMonth() - PAST_MONTHS); a.setHours(0, 0, 0, 0); const b = new Date(); b.setDate(b.getDate() + AHEAD_DAYS); b.setHours(23, 59, 59, 0); return { from: ymd(a), to: ymd(b), min: a.toISOString(), max: b.toISOString() }; };
-  const tokenOk = () => !!(token && token.t && token.exp > Date.now());
+  // ---------- the relay: Gmail and Calendar through the owner's Google script (Outreach's sender) ----------
+  // When the owner's script is set up, the CRM asks it to make the Google requests (it has lasting access), so nothing
+  // here depends on the browser's one-hour token and there are no trips to Google to renew it. The address is kept on
+  // this device so the next start doesn't try to renew a token first. login() gives the CRM login to sign each request.
+  const RK = "gic-relay";
+  let relay = L.get(RK) ? { url: L.get(RK), login: null } : null, relayWait = null, relayGo = null, relayQ = [], relayT = 0;
+  const loginReady = () => relay && relay.login ? Promise.resolve() : (relayWait || (relayWait = new Promise(r => { relayGo = r; })));
+  async function relayFlush() {
+    relayT = 0; const batch = relayQ.splice(0, 25); if (relayQ.length) relayT = setTimeout(relayFlush, 0);
+    if (!batch.length) return;
+    let out = null;
+    try {
+      await loginReady(); const t = await relay.login();
+      const r = await fetch(relay.url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ t, c: batch.map(x => x.c) }), redirect: "follow" });
+      out = await r.json();
+    } catch (e) { batch.forEach(x => { const er = new Error("offline"); er.code = "offline"; x.no(er); }); return; }
+    if (!out || out.err || !Array.isArray(out.r)) {
+      const er = new Error(out && out.err === "auth" ? "The Gmail script didn't accept this login." : "The Gmail script couldn't do that right now."); er.code = out && out.err === "auth" ? "forbidden" : "http"; er.status = 503;
+      batch.forEach(x => x.no(er)); return;
+    }
+    if (out.me && !L.get(K.acct)) { L.set(K.acct, out.me); }
+    batch.forEach((x, i) => { const a = out.r[i] || { s: 502, b: "" }; x.ok(a); });
+  }
+  function relayCall(url, opts) {
+    const o = opts || {};
+    return new Promise((ok, no) => { relayQ.push({ c: { u: url, m: o.method || "GET", b: o.body == null ? null : String(o.body) }, ok, no }); if (!relayT) relayT = setTimeout(relayFlush, 15); });
+  }
+  const tokenOk = () => !!relay || !!(token && token.t && token.exp > Date.now());
   // the account saved on this device belongs to the newest token. Another tab (or the home-screen app) may have connected a
   // different account since, so this tab only claims it while it still uses that same token.
-  const ours = () => { const s = L.get(K.tok); return !!(token && s && s.t === token.t); };
+  const ours = () => { if (relay) return true; const s = L.get(K.tok); return !!(token && s && s.t === token.t); };
   // what Google allowed: the consent screen has a box for each of the four, and any can be unticked. A wider access
   // given to this CRM before (all of Calendar, all of Gmail) counts too. An old token without a list had them all.
   const NEEDS = { calRead: ["calendar.readonly", "calendar"], calWrite: ["calendar.events", "calendar"], mailSend: ["gmail.compose", "gmail.modify", "https://mail.google.com/"], mailRead: ["gmail.readonly", "gmail.modify", "https://mail.google.com/"] };
   const inList = (list, what) => list == null || String(list).split(/\s+/).some(x => NEEDS[what].includes(x.replace(/^https:\/\/www\.googleapis\.com\/auth\//, "")));
-  const has = (what) => !!token && inList(token.scope, what);
-  const granted = (what) => !!L.get(K.on) && (token ? has(what) : inList(L.get(K.scope), what));
+  const has = (what) => !!relay || (!!token && inList(token.scope, what));
+  const granted = (what) => !!relay || (!!L.get(K.on) && (token ? has(what) : inList(L.get(K.scope), what)));
   const redirectUri = () => location.origin + location.pathname.replace(/index\.html$/, "");
   const nonce = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("");
 
@@ -788,6 +815,12 @@ html.gated, html.gated body { overflow: hidden; }
 
   // ---------- Google's Calendar API ----------
   async function call(path, opts, base) {
+    if (relay) {
+      const a = await relayCall((base || API) + path, opts);
+      if (a.s >= 200 && a.s < 300) { if (a.s === 204 || !a.b) return {}; try { return JSON.parse(a.b); } catch (e) { return {}; } }
+      let d = ""; try { d = JSON.parse(a.b).error.message; } catch (e) {}
+      const x = new Error(d || ("Google said " + a.s)); x.code = a.s === 401 || a.s === 403 ? "forbidden" : a.s === 404 || a.s === 410 ? "gone" : "http"; x.status = a.s; throw x;
+    }
     if (!tokenOk()) { const e = new Error("expired"); e.code = "expired"; throw e; }
     let r;
     try { r = await fetch((base || API) + path, Object.assign({ headers: { Authorization: "Bearer " + token.t, "Content-Type": "application/json" } }, opts || {})); }
@@ -1022,7 +1055,21 @@ html.gated, html.gated body { overflow: hidden; }
     account: () => (ours() && L.get(K.acct)) || "", // the Google account this tab is connected to, once known
     // a quick silent trip to Google for a new token right now (after a booking that couldn't go on the calendar), and
     // back to ret. False when it can't: never connected here, Google said it needs a tap last time, or just tried.
+    // the owner's script answers Gmail and Calendar requests (url: its web app address, login: () => the CRM login's
+    // token). An empty url turns it off (back to the browser's own Google sign-in).
+    useRelay: (url, login) => {
+      url = String(url || "");
+      if (!/^https:\/\//.test(url)) { if (relay) { relay = null; L.del(RK); L.del(K.acct); status = token && tokenOk() ? status : L.get(K.on) ? "expired" : "idle"; fire(); } return; }
+      const was = !!relay && relay.url === url && !!relay.login;
+      relay = { url, login }; L.set(RK, url); if (relayGo) { relayGo(); relayGo = null; relayWait = null; }
+      if (was) return;
+      L.set(K.on, 1); L.del(K.quiet); msg = "";
+      if (status !== "ready") status = cache.events.length ? "ready" : "loading";
+      fire(); load().catch(() => {});
+    },
+    relayed: () => !!relay,
     renewNow: (ret) => {
+      if (relay) return false;
       if (!CLIENT || !L.get(K.on) || L.get(K.quiet) || tokenOk() || navigator.onLine === false || Date.now() - (+L.get(K.auto) || 0) < 30000) return false;
       L.set(K.auto, Date.now());
       // something may have been typed while Google was being checked: then it waits
@@ -1178,9 +1225,10 @@ html.gated, html.gated body { overflow: hidden; }
     const h = token && token.t ? { Authorization: "Bearer " + token.t } : {};
     return fetch(API + "/users/me/calendarList?maxResults=1&fields=items(id)", { headers: h, signal: ac ? ac.signal : undefined }).then(() => true, () => false).finally(() => clearTimeout(tm));
   }
-  if (!CLIENT) return;
+  if (!CLIENT && !relay) return;
   token = L.get(K.tok);
-  if (takeFromAddress()) { if (tokenOk()) { load(); if ((has("mailSend") || has("mailRead")) && !has("calRead")) account(); } else fire(); }
+  if (relay) { status = cache.events.length ? "ready" : "loading"; if (takeFromAddress()) {} load(); }
+  else if (takeFromAddress()) { if (tokenOk()) { load(); if ((has("mailSend") || has("mailRead")) && !has("calRead")) account(); } else fire(); }
   else if (tokenOk()) { status = cache.events.length ? "ready" : "loading"; load(); }
   else if (L.get(K.on) && !L.get(K.quiet) && Date.now() - (+L.get(K.auto) || 0) > AUTO_GAP_MS && navigator.onLine !== false) {
     // the token ran out: a quick silent trip to Google for a new one, before the rest of the CRM starts.
@@ -1196,6 +1244,7 @@ html.gated, html.gated body { overflow: hidden; }
   // back in the app after a while with the token run out (a phone keeps the page open for hours): when nothing is typed
   // anywhere, the same quick silent trip to Google, and the CRM comes back where it was
   function renewIfIdle() {
+    if (relay) return false;
     if (!L.get(K.on) || L.get(K.quiet) || (token && token.exp - Date.now() > 10 * 60 * 1000) || Date.now() - (+L.get(K.auto) || 0) < AUTO_GAP_MS || navigator.onLine === false) return false;
     const canLeave = () => typeof window.GIC_CAN_LEAVE === "function" && window.GIC_CAN_LEAVE();
     if (!canLeave()) return false;
@@ -1634,6 +1683,11 @@ html.gated, html.gated body { overflow: hidden; }
     names[me.uid] = me.name; wasIn = true;
     F.setDoc(F.doc(fs, "profiles", user.uid), { name: me.name, email }, { merge: true }).catch(() => {});
     hideGate(); readyResolve(); fire("gic-signed-in", { email, isOwner });
+    // the owner's Gmail and Calendar go through his Google script once it's set up (Outreach > Settings): no one-hour
+    // browser sign-in to run out (gcal.js, the relay)
+    if (isOwner && window.GICCAL && window.GICCAL.useRelay) {
+      try { F.onSnapshot(F.doc(fs, "settings", "outreach-run"), d => { const r = d.exists() ? d.data() : null; if (r && r.relay && r.webUrl) window.GICCAL.useRelay(r.webUrl, () => auth.currentUser ? auth.currentUser.getIdToken() : Promise.reject(new Error("signed out"))); else if (!d.metadata.fromCache) window.GICCAL.useRelay(""); }, () => {}); } catch (e) {}
+    }
   });
 
   // a phone keeps the CRM open for days, so it checks for a newer version whenever it comes back to the screen (and every
@@ -14347,7 +14401,7 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
     } catch (e) { st.lastError = cut(e && e.message || e, 300); out = "error"; console.error(e); }
     try {
       F.put("settings/outreach-run", { kind: "outreachrun", version: VERSION, account: me(), lastRun: now.toISOString(), last: out, lastError: st.lastError || "", day: st.day || "", sentToday: +st.sent || 0,
-        limitToday: C.todayLimit(s, st.sendDays || 0), sendDays: +st.sendDays || 0, gmailToday: +st.gmN || 0, nextSendAt: st.nextSendAt || "", pause: st.pause || null, webUrl: webUrl(), ai: st.ai || "", scanAt: st.scanAt || "" });
+        limitToday: C.todayLimit(s, st.sendDays || 0), sendDays: +st.sendDays || 0, gmailToday: +st.gmN || 0, nextSendAt: st.nextSendAt || "", pause: st.pause || null, webUrl: webUrl(), relay: true, ai: st.ai || "", scanAt: st.scanAt || "" });
     } catch (e) { console.error(e); }
     setProp("st", st); lock.releaseLock();
     return out;
@@ -14373,7 +14427,39 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
     console.log("All set (" + r + "). Outreach runs from " + me() + " every 5 minutes. Nothing is sent until you turn sending on in the CRM.");
     return r;
   }
-  return { setup: setup, tick: tick, doGet: doGet, _test: { answer: answer, mime: mime, tokenOf: tokenOf } };
+  // ---- the CRM's own Gmail and Google Calendar, through this script (elias 2026-12-02: "Gmail always disconnects") ----
+  // The browser's Google sign-in lasts an hour and Safari / the home-screen app often can't renew it quietly. Instead the
+  // owner's CRM sends its Gmail and Calendar requests here (the web app address), signed with its CRM login; this script
+  // checks that login is the owner's and makes the requests with its own lasting access to his Google account.
+  const RELAY_OK = /^https:\/\/(gmail\.googleapis\.com\/gmail\/v1\/users\/me\/|www\.googleapis\.com\/calendar\/v3\/)/;
+  // the CRM login's email, when Firebase says the login is real (kept 10 minutes, so most requests skip the check)
+  function loginEmail(idToken) {
+    if (!idToken || String(idToken).length > 4000) return "";
+    const cache = CacheService.getScriptCache(), key = "id" + hex(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(idToken))).slice(0, 40);
+    const had = cache.get(key); if (had) return had;
+    const r = UrlFetchApp.fetch("https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=" + encodeURIComponent(WEB.apiKey || ""), { method: "post", contentType: "application/json", payload: JSON.stringify({ idToken: String(idToken) }), muteHttpExceptions: true });
+    if (r.getResponseCode() !== 200) return "";
+    let u = null; try { u = (JSON.parse(r.getContentText()).users || [])[0]; } catch (e) {}
+    const email = u && u.email && u.emailVerified !== false ? String(u.email).toLowerCase() : "";
+    if (email) cache.put(key, email, 600);
+    return email;
+  }
+  function relay(q) {
+    if (!q || !Array.isArray(q.c) || !q.c.length || q.c.length > 30) return { err: "bad" };
+    const who = loginEmail(q.t); if (!who || who !== me()) return { err: "auth" };
+    if (!q.c.every(c => c && RELAY_OK.test(String(c.u || "")) && /^(GET|POST|PATCH|PUT|DELETE)$/.test(String(c.m || "GET")) && String(c.u).indexOf("..") < 0)) return { err: "bad" };
+    const tok = ScriptApp.getOAuthToken();
+    const reqs = q.c.map(c => { const o = { url: String(c.u), method: String(c.m || "GET").toLowerCase(), headers: { Authorization: "Bearer " + tok }, muteHttpExceptions: true }; if (c.b != null && o.method !== "get" && o.method !== "delete") { o.contentType = "application/json"; o.payload = String(c.b); } return o; });
+    const rs = UrlFetchApp.fetchAll(reqs);
+    return { me: me(), r: rs.map(r => ({ s: r.getResponseCode(), b: r.getContentText() })) };
+  }
+  function doPost(e) {
+    let out;
+    try { out = relay(JSON.parse((e && e.postData && e.postData.contents) || "{}")); } catch (err) { out = { err: "fail", m: cut(err && err.message || err, 200) }; }
+    return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+  }
+
+  return { setup: setup, tick: tick, doGet: doGet, doPost: doPost, _test: { answer: answer, mime: mime, tokenOf: tokenOf } };
 }
 // ---- the starter templates (Outreach > Templates; written once, then they're the owner's to change) ----
 // Email 1 is made for each kind of business; the later ones are shared and use {focus} / {focus_short} (what that kind
@@ -14413,7 +14499,7 @@ function orSeedTemplates() {
     steps: [{ thread: "new", subject: t.subject, body: t.body, alts: [] }].concat(OR_FOLLOW.map(f => ({ thread: f.thread, subject: f.subject || "", body: f.body, alts: [] }))) } }));
 }
 // ---- the Outreach page (owner only) ----
-const OR_VERSION = 2;
+const OR_VERSION = 3;
 const OR_PARTS = (t) => { const o = {}; new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }).formatToParts(t).forEach(p => { if (p.type !== "literal") o[p.type] = +p.value; }); return { y: o.year, m: o.month, d: o.day, h: o.hour === 24 ? 0 : o.hour, mi: o.minute }; };
 const ORC = outreachCore(OR_PARTS);
 const OR_STATUS = [["new", "New Lead"], ["ready", "Ready to Contact"], ["contacted", "Contacted"], ["scheduled", "Follow-Up Scheduled"], ["replied", "Replied"], ["later", "Check Back Later"], ["interested", "Interested"], ["quote", "Quote Requested"], ["estimate", "Estimate Sent"], ["won", "Won"], ["lost", "Lost"], ["notint", "Not Interested"], ["unsub", "Unsubscribed"], ["bounced", "Bounced"]];
@@ -14986,6 +15072,7 @@ const APP = outreachEngine(${JSON.stringify(((window.GIC_CONFIG || {}).firebase 
 function setup() { if (ScriptApp.requireAllScopes) ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL); return APP.setup(); }
 function tick() { return APP.tick(false); }
 function doGet(e) { return APP.doGet(e); }
+function doPost(e) { return APP.doPost(e); }
 
 ${outreachEngine.toString()}
 
@@ -14996,7 +15083,7 @@ ${fsKit.toString()}
 const OR_MANIFEST = JSON.stringify({ timeZone: "America/New_York", runtimeVersion: "V8", exceptionLogging: "STACKDRIVER",
   dependencies: { enabledAdvancedServices: [{ userSymbol: "Gmail", serviceId: "gmail", version: "v1" }] },
   webapp: { executeAs: "USER_DEPLOYING", access: "ANYONE_ANONYMOUS" },
-  oauthScopes: ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/datastore", "https://www.googleapis.com/auth/script.external_request", "https://www.googleapis.com/auth/script.scriptapp", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/firebase.messaging"] }, null, 2);
+  oauthScopes: ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose", "https://www.googleapis.com/auth/calendar", "https://www.googleapis.com/auth/datastore", "https://www.googleapis.com/auth/script.external_request", "https://www.googleapis.com/auth/script.scriptapp", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/firebase.messaging"] }, null, 2);
 function orSettingsRead() {
   const v = (id) => ($("#" + id) || {}).value, c = (id) => !!($("#" + id) || {}).checked;
   const days = [...document.querySelectorAll("[data-os-day]")].filter(x => x.checked).map(x => +x.dataset.osDay);
