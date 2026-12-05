@@ -13797,7 +13797,7 @@ function outreachCore(parts) {
     if (m === 9 && wd === 1 && d <= 7) return true;
     return m === 11 && ((wd === 4 && d >= 22 && d <= 28) || (wd === 5 && d >= 23 && d <= 29));
   }
-  const DEF = { sending: false, mode: "approve", dailyLimit: 100, warmup: true, maxGmailDay: 200, days: [1, 2, 3, 4, 5], start: "08:30", end: "16:30", bouncePause: 5, ai: true, notifyEmail: true, unsubLink: true };
+  const DEF = { sending: false, mode: "approve", dailyLimit: 100, warmup: true, maxGmailDay: 200, days: [1, 2, 3, 4, 5], start: "08:30", end: "16:30", bouncePause: 5, ai: true, notifyEmail: true, unsubLink: true, autoLater: true };
   const conf = (s) => { const o = {}; Object.keys(DEF).forEach(k => { o[k] = s && s[k] !== undefined && s[k] !== null && s[k] !== "" ? s[k] : DEF[k]; }); o.dailyLimit = Math.max(1, Math.min(300, Math.round(+o.dailyLimit) || DEF.dailyLimit)); o.maxGmailDay = Math.max(10, Math.min(450, Math.round(+o.maxGmailDay) || DEF.maxGmailDay)); if (!/^\d\d:\d\d$/.test(o.start)) o.start = DEF.start; if (!/^\d\d:\d\d$/.test(o.end) || o.end <= o.start) o.end = DEF.end; if (!Array.isArray(o.days) || !o.days.length) o.days = DEF.days.slice(); return o; };
   const sendDay = (ymd, s) => s.days.indexOf(dow(ymd)) >= 0 && !holiday(ymd);
   const inHours = (t, s) => { const day = ymdOf(t); return sendDay(day, s) && t >= at(day, s.start) && t < at(day, s.end); };
@@ -13890,11 +13890,14 @@ function outreachCore(parts) {
     if (/^\s*(remove|unsubscribe|stop|opt[ -]?out)\b[\s.!]*$/i.test(own) || /^\s*(remove|unsubscribe)/i.test(subj) || /\b(unsubscribe|remove (me|us|this email|my (email|address|name))|take (me|us) off|stop (emailing|sending|contacting)|do not (email|contact|send)|don'?t (email|contact|send)|opt (me )?out)\b/i.test(own)) return { kind: "unsub" };
     if (/\b(not interested|no thank(s| you)|no,? thanks|we('re| are) (all set|good|covered|set)|already have (a|someone|an? (vendor|company|contractor))|have a vendor|under contract|not at this time|not looking|we'?re not in need|don'?t need|do not need|no need)\b/i.test(own)) {
       if (/\b(next year|later|in the (spring|summer|fall|future)|budget)\b/i.test(own)) return { kind: "later" };
+      // "not at this time" / "not right now" is a "not now", not a "never" (elias 2026-12-05): one check-in months later
+      if (/\b(at this time|right now|at the moment|currently|this year|for now|down the road|another time)\b/i.test(own) && !/\b(not interested|already (have|use)|have (a|an|our own) (vendor|company|contractor|guy|crew)|we use|in[- ]house|ourselves|under contract|we('re| are) (all set|covered|good))\b/i.test(own)) return { kind: "notnow" };
       return { kind: "notint" };
     }
-    if (/\b(quote|estimate|bid|proposal|pricing|price|prices|how much|cost|rates?)\b/i.test(own)) return { kind: "quote" };
+    if (/\b(quote|estimate|bid|proposal|pricing|price|prices|how much|cost|rates?|charge|ballpark)\b/i.test(own)) return { kind: "quote" };
     if (/\b(next year|next season|later this year|in the (spring|summer|fall|new year)|reach (back )?out (in|next|later|after)|check back|circle back|contact (me|us) (in|after|next|later)|budget (is|was|has)|after (january|february|march|april|may|june|july|august|september|october|november|december|the (holidays|new year)))\b/i.test(own)) return { kind: "later" };
-    if (/\b(interested|call me|give me a call|call us|please call|sounds good|let'?s (set|schedule|talk)|schedule|set up a time|come (out|by)|walk ?through|available|send (me |us )?(more )?info|tell me more|more information|yes)\b/i.test(own)) return { kind: "interested" };
+    if (/\b(not right now|not at the moment|maybe down the road|maybe another time)\b/i.test(own)) return { kind: "notnow" };
+    if (/\b(interested|call me|give me a call|call us|please call|sounds good|let'?s (set|schedule|talk)|schedule|set up a time|come (out|by)|stop by|take a look|come look|walk ?through|available|send (me |us )?(more )?info|tell me more|more information|yes)\b/i.test(own)) return { kind: "interested" };
     return { kind: "replied" };
   }
   // ---- checking back later (elias 2026-12-02): someone writes "reach out in the spring", the owner picks a day, and
@@ -13903,7 +13906,7 @@ function outreachCore(parts) {
   const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
   // a good day to write back, guessed from what they wrote ("in the spring", "after January", "in 3 months"); 3 months
   // when nothing says. Always a send day at least a week out.
-  function laterGuess(text, t, s) {
+  function laterGuess(text, t, s, months) {
     const x = String(text || "").toLowerCase().split(/\n\s*on .{4,120}wrote:|\n\s*>/)[0], today = ymdOf(t || new Date()), y = num(today)[0];
     const on = (m, d) => { let r = y + "-" + p2(m) + "-" + p2(d); if (r <= addD(today, 14)) r = (y + 1) + "-" + p2(m) + "-" + p2(d); return r; };
     const W = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, nine: 9, twelve: 12, couple: 2, few: 3, several: 4 };
@@ -13919,19 +13922,20 @@ function outreachCore(parts) {
     else if (/\b(end of the year|later this year)\b/.test(x)) r = on(11, 2);
     else if (/\b(next year|new year|after the holidays|first of the year|next budget|budget)\b/.test(x)) r = on(1, 6);
     else if (/\bnext (season|quarter)\b/.test(x)) r = addM(today, 3);
-    if (!r || r < addD(today, 7)) r = r ? addD(today, 7) : addM(today, 3);
+    if (!r || r < addD(today, 7)) r = r ? addD(today, 7) : addM(today, months || 3);
     return sendDayFrom(r, s || conf({}));
   }
+  const NOTNOW_BODY = "Hi {first},\n\nWhen I reached out a while back, the timing wasn't right for {business}. I wanted to check in once to see if exterior cleaning is on the list now. I'd be glad to come by and give you a free estimate whenever it works for you.\n\nThank you,";
   const LATER_BODY = "Hi {first},\n\nYou'd mentioned reaching back out around this time, so I wanted to check in. Are you still thinking about having the exterior cleaning done at {business}? I'd be happy to stop by and give you a free estimate whenever it works for you.\n\nThank you,";
 
   // the answer kinds that stop a lead's emails, and the status each one gives the lead
-  const KIND_STATUS = { bounce: "bounced", unsub: "unsub", notint: "notint", quote: "quote", interested: "interested", later: "replied", replied: "replied" };
+  const KIND_STATUS = { bounce: "bounced", unsub: "unsub", notint: "notint", quote: "quote", interested: "interested", later: "replied", notnow: "replied", replied: "replied" };
   const STOPS = (k) => k in KIND_STATUS;
   // answers worth a notification and a lead in the CRM's pipeline
   const HOT = (k) => k === "interested" || k === "quote" || k === "later";
 
   return { p2, ymdOf, at, addD, dow, holiday, daysBetween, conf, DEF, sendDay, inHours, sendDayFrom, warmLimit, todayLimit, gapMin, stepDay, DEFAULT_DAYS,
-    season, fill, firstName, FOOTER, footer, compose, pickAlt, BANNED, keyOf, validEmail, ROLE, emailIssue, BLOCKED, classify, KIND_STATUS, STOPS, HOT, addM, laterGuess, LATER_BODY };
+    season, fill, firstName, FOOTER, footer, compose, pickAlt, BANNED, keyOf, validEmail, ROLE, emailIssue, BLOCKED, classify, KIND_STATUS, STOPS, HOT, addM, laterGuess, LATER_BODY, NOTNOW_BODY };
 }
 // The outreach sender: a Google Apps Script in the owner's Google account (Outreach > Settings hands out the code). It
 // runs every 5 minutes on Google's servers: reads replies, checks new addresses, writes the day's emails as drafts for
@@ -14082,14 +14086,28 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
     if (!C.STOPS(kind) && !cls.left) { touch(l.id, x => ({ lastReply: { at: at, kind: kind, snippet: cut(own, 300) }, hist: hist(x, (kind === "ooo" ? "Out-of-office reply" : "Automatic reply") + ": " + cut(m.subject, 120), at) })); return; }
     const status = cls.left ? "lost" : C.KIND_STATUS[kind];
     const x = touch(l.id, y => ({ status: status, nextAt: null, laterAt: null, pending: null, stopped: cls.left ? "left" : kind, lastReply: { at: at, kind: kind, snippet: cut(own, 300), threadId: m.threadId || "", mid: cut(mid, 300), subject: cut(m.subject, 300) },
-      hist: hist(y, ({ bounce: "Bounced", unsub: "Asked to be removed", notint: "Not interested", quote: "Asked for a quote", interested: "Interested", later: "Asked to be contacted later", replied: "Replied" }[kind] || "Replied") + (cls.left ? " (no longer there)" : "") + ". Emails stopped.", at) }));
+      hist: hist(y, ({ bounce: "Bounced", unsub: "Asked to be removed", notint: "Not interested", quote: "Asked for a quote", interested: "Interested", later: "Asked to be contacted later", notnow: "Said not right now", replied: "Replied" }[kind] || "Replied") + (cls.left ? " (no longer there)" : "") + ". Emails stopped.", at) }));
     cancelPending(l, kind);
     suppress(l.email, cls.left ? "left" : kind === "bounce" ? "bounced" : kind === "unsub" ? "unsub" : kind === "notint" ? "notint" : "replied", m.subject);
     const rec = prop("stRecent", []);
     if (kind === "bounce") { bump(day, "bounces"); rec.push("b"); }
     else if (!cls.left) { bump(day, "replies"); if (kind === "unsub") { bump(day, "unsubs"); rec.push("u"); } if (C.HOT(kind)) bump(day, "positive"); if (kind === "quote") bump(day, "quotes"); }
     setProp("stRecent", rec.slice(-120));
+    if ((kind === "later" || kind === "notnow") && !cls.left && s.autoLater !== false) { try { autoLater(x || l, kind, own, m, mid, s, now); } catch (e) { console.error("Check-in: " + e); } }
     if (C.HOT(kind)) { const lead = x || l; try { crmLead(lead, kind, own, now); } catch (e) { console.error("CRM lead: " + e); } try { notify(lead, kind, own, m.threadId, s); } catch (e) { console.error("Notify: " + e); } }
+  }
+  // "check back later this year" / "not right now" (elias 2026-12-05): one check-in is scheduled by itself on the day their
+  // words point to (6 months for a plain "not now"), in the same conversation. It always waits under Approve, even in
+  // automatic mode, and the owner can change the day or words or cancel it on the page.
+  function autoLater(l, kind, own, m, mid, s, now) {
+    if (!l || !l.id || !C.validEmail(l.email) || blocked(l.email) || kylemont(l)) return;
+    const nowD = now || new Date(), day = C.laterGuess(own, nowD, s, kind === "notnow" ? 6 : 3), when = C.at(day, s.start).toISOString(), nowIso = nowD.toISOString();
+    touch(l.id, y => {
+      if (y.status !== "replied") return null; // something else changed them meanwhile
+      const later = { n: (+((y.later || {}).n) || 0) + 1, at: when, body: C.fill(kind === "notnow" ? C.NOTNOW_BODY : C.LATER_BODY, y), setAt: nowIso, status: "scheduled", auto: true, kind: kind,
+        threadId: m.threadId || "", mid: cut(mid, 300), subject: cut(m.subject, 300) };
+      return { status: "later", later: later, laterAt: when, hist: hist(y, "Check-in email scheduled for " + day + " from their reply (waits under Approve)", nowIso) };
+    });
   }
   const TYPE_CRM = (t) => /hoa|condo|association/i.test(t || "") ? "HOA / Condo" : /property manag/i.test(t || "") ? "Property manager" : /church|school/i.test(t || "") ? "Church / School" : "Commercial";
   // an interested answer becomes a lead in the CRM's pipeline (New), once; one already there by that email gets a note
@@ -14204,7 +14222,7 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
       if (l.status !== "later" || !lt.body) { F.patch("olead/" + l.id, { laterAt: null, updatedAt: nowIso }, ["laterAt", "updatedAt"], l._t); continue; }
       const id = l.id + "_L" + (+lt.n || 1), subj = String(lt.subject || l.subject0 || "").trim();
       const ok = F.create("omsg/" + id, { kind: "omsg", leadId: l.id, campaignId: l.campaignId || "", later: true, step: +l.step || 0, of: 0, to: C.keyOf(l.email), business: cut(l.business, 160), contact: cut(l.contact, 120),
-        subject: /^re:/i.test(subj) ? subj : "Re: " + subj, body: lt.body, thread: "same", status: s.mode === "auto" ? "approved" : "draft", dueAt: l.laterAt, ai: false, tpl: "", createdAt: nowIso, updatedAt: nowIso });
+        subject: /^re:/i.test(subj) ? subj : "Re: " + subj, body: lt.body, thread: "same", status: s.mode === "auto" && !lt.auto ? "approved" : "draft", dueAt: l.laterAt, ai: false, tpl: "", createdAt: nowIso, updatedAt: nowIso });
       if (ok) made++;
       F.patch("olead/" + l.id, { laterAt: null, pending: id, updatedAt: nowIso }, ["laterAt", "pending", "updatedAt"], l._t);
     }
@@ -14465,12 +14483,14 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
   return { setup: setup, tick: tick, doGet: doGet, doPost: doPost, _test: { answer: answer, mime: mime, tokenOf: tokenOf } };
 }
 // ---- the starter templates (Outreach > Templates; written once, then they're the owner's to change) ----
-// Email 1 is made for each kind of business; the later ones are shared and use {focus} / {focus_short} (what that kind
-// of property usually needs) and {season_line} (picked by the month it goes out). Emails 2 to 5 are short replies in the
-// same conversation; 6 and 8 start a fresh one, months later, with a seasonal reason to write.
+// Email 1 is made for each kind of business, in two versions (the CRM splits a list evenly between them); the later ones
+// are shared and use {focus} / {focus_short} (what that kind of property usually needs) and {season_line} (picked by the
+// month it goes out). Emails 2 to 5 are short replies in the same conversation; 6 and 8 start a fresh one, months later,
+// with a seasonal reason to write. Words set 2 (elias approved them in the "outreach email drafts" doc, Dec 2026).
+const OR_SEED_VER = 2;
 const OR_FOLLOW = [
   { thread: "same", body: "Hi {first},\n\nJust bumping my note below in case it got buried. If {business} has any exterior cleaning coming up, like {focus_short}, I'd be happy to take a look and send over a free estimate.\n\nThank you," },
-  { thread: "same", body: "Hi {first},\n\nOne thing our commercial customers like: we work early mornings and around your schedule, so there's no disruption for residents, tenants or customers. We're fully insured and can send a certificate of insurance before any work starts.\n\nWould a quick walk-through of the property be useful?\n\nThank you," },
+  { thread: "same", body: "Hi {first},\n\nOne thing our commercial customers like: we work early mornings and around your schedule, so there's no disruption for residents, tenants or customers. We're fully insured and can send a certificate of insurance and W-9 before any work starts.\n\nWould a quick walk-through of the property be useful?\n\nThank you," },
   { thread: "same", body: "Hi {first},\n\nI wanted to check back once more. {season_line} If it helps, I can come by, take a few measurements and send a free, no-pressure estimate for {focus_short}.\n\nIf someone else handles exterior maintenance for {business}, could you point me to them?\n\nThank you," },
   { thread: "same", body: "Hi {first},\n\nI know vendor emails pile up, so I'll keep this short. If {business} ever needs pressure washing or soft washing, we're local to Palm Harbor and can usually get out for an estimate within a few days.\n\nThank you," },
   { thread: "new", subject: "{season} cleaning for {business}", body: "Hi {first},\n\nI reached out a few months ago about exterior cleaning for {business}. {season_line}\n\nWe'd be glad to give you a free estimate for {focus}. Just reply here and I'll set up a time that works for you.\n\nThank you," },
@@ -14480,29 +14500,48 @@ const OR_FOLLOW = [
 ];
 const OR_SEED = [
   { id: "tpl-hoa", name: "HOA outreach", forType: "HOA / Condo association", focus: "sidewalks, pool decks, community entrances, monument signs and common areas", focusShort: "the sidewalks, pool deck and entrances",
-    subject: "Pressure washing for {business}", body: "Hi {first},\n\nMy name is Elias, and I own Get It Clean Tampa Bay, a local exterior cleaning company in Palm Harbor. We help HOAs keep their communities looking sharp with pressure washing and soft washing for sidewalks, pool decks, community entrances, monument signs and common areas.\n\nIf the board is planning any exterior cleaning this year, I'd be glad to walk the property and put together a free estimate. Would that be helpful?\n\nThank you," },
+    subject: "Pressure washing for {business}", body: "Hi {first},\n\nMy name is Elias, and I own Get It Clean Tampa Bay, a local pressure washing company in Palm Harbor. We were in the area recently and noticed the buildup on some of the sidewalks and common areas at {business}.\n\nWe help HOAs and condo associations with sidewalks, pool decks, community entrances, monument signs and building exteriors. If the board has exterior cleaning on the list this year, I'd be glad to walk the property and put together a free estimate.\n\nWould that be helpful?\n\nThank you,",
+    alt: { subject: "Quick question about {business}", body: "Hi {first},\n\nThis is Elias with Get It Clean Tampa Bay in Palm Harbor. We were in the area and noticed the buildup on the sidewalks and entrance at {business}, so I wanted to reach out.\n\nWe're fully insured, work around residents' schedules, and can send a certificate of insurance and W-9 before any work starts. Who would be the right person to talk to about a free estimate for the common areas?\n\nThank you," } },
   { id: "tpl-pm", name: "Property management companies", forType: "Property management", focus: "building exteriors, sidewalks, breezeways, parking areas and dumpster pads", focusShort: "building washes, sidewalks and dumpster pads",
-    subject: "Exterior cleaning for your properties", body: "Hi {first},\n\nMy name is Elias, and I own Get It Clean Tampa Bay in Palm Harbor. We work with property managers to keep their properties clean on the outside: building exteriors, sidewalks, breezeways, parking areas and dumpster pads.\n\nWe can take care of several properties with one point of contact, and set up a regular schedule so it's one less thing on your list. Would you be open to a free estimate on one of the properties you manage?\n\nThank you," },
+    subject: "Exterior cleaning for your properties", body: "Hi {first},\n\nMy name is Elias, and I own Get It Clean Tampa Bay in Palm Harbor. We were in the area recently and noticed the buildup on a few properties around {city}, so I wanted to introduce myself.\n\nWe work with property managers on building washes, sidewalks, breezeways, parking areas and dumpster pads. You get one point of contact for all your properties, and we can set up a regular schedule so it's one less thing on your list.\n\nWould you be open to a free estimate on one of the properties you manage?\n\nThank you,",
+    alt: { subject: "Pressure washing vendor for {business}", body: "Hi {first},\n\nThis is Elias with Get It Clean Tampa Bay, a local pressure washing and soft washing company in Palm Harbor. We were in the area and noticed the buildup on some of the buildings and sidewalks nearby.\n\nIf {business} is adding vendors for exterior cleaning, we're fully insured and can send our certificate of insurance and W-9 right away. I'd be happy to start with a free estimate on any one property so you can see our work.\n\nThank you," } },
   { id: "tpl-apt", name: "Apartment complexes", forType: "Apartment complex", focus: "building exteriors, breezeways, stairwells, sidewalks, pool decks and dumpster pads", focusShort: "breezeways, sidewalks and the pool deck",
-    subject: "Pressure washing for {business}", body: "Hi {first},\n\nMy name is Elias with Get It Clean Tampa Bay, a local pressure washing company in Palm Harbor. We clean apartment communities: building exteriors, breezeways, stairwells, sidewalks, pool decks and dumpster pads.\n\nClean buildings and walkways make a real difference for residents and for tours. We work early and around your residents, and I'd be happy to give {business} a free estimate.\n\nThank you," },
+    subject: "Pressure washing for {business}", body: "Hi {first},\n\nMy name is Elias with Get It Clean Tampa Bay, a local pressure washing company in Palm Harbor. We were in the area and noticed the buildup on the breezeways and sidewalks at {business}.\n\nWe clean apartment communities: building exteriors, breezeways, stairwells, sidewalks, pool decks and dumpster pads. Clean walkways make a real difference for residents and for tours, and we work early so residents aren't bothered.\n\nCould I give {business} a free estimate?\n\nThank you,",
+    alt: { subject: "Before your next tour at {business}", body: "Hi {first},\n\nThis is Elias with Get It Clean Tampa Bay in Palm Harbor. We were in the area and noticed the buildup around {business}.\n\nA tour's first impression starts in the parking lot and the breezeways. We can wash the buildings, stairwells, sidewalks and pool deck early in the morning, one building at a time, so residents barely notice we're there.\n\nWould a free estimate be helpful?\n\nThank you," } },
   { id: "tpl-cre", name: "Commercial real estate", forType: "Commercial real estate", focus: "building exteriors, sidewalks, entrances, parking areas and dumpster pads", focusShort: "the building, sidewalks and entrances",
-    subject: "Exterior cleaning for {business}", body: "Hi {first},\n\nMy name is Elias, and I own Get It Clean Tampa Bay in Palm Harbor. We pressure wash and soft wash commercial properties: building exteriors, sidewalks, entrances, parking areas and dumpster pads.\n\nA clean exterior keeps tenants happy and helps a vacant space show well. If you have a property that could use it, I'd be glad to take a look and send a free estimate.\n\nThank you," },
+    subject: "Exterior cleaning for {business}", body: "Hi {first},\n\nMy name is Elias, and I own Get It Clean Tampa Bay in Palm Harbor. We were in the area recently and noticed the buildup on the building and sidewalks at {business}.\n\nWe pressure wash and soft wash commercial properties: building exteriors, sidewalks, entrances, parking areas and dumpster pads. A clean exterior keeps tenants happy and helps an empty space show well.\n\nIf you'd like, I can take a look and send a free estimate.\n\nThank you,",
+    alt: { subject: "Helping {business} show well", body: "Hi {first},\n\nThis is Elias with Get It Clean Tampa Bay, a local exterior cleaning company in Palm Harbor. We were in the area and noticed the buildup at {business}.\n\nIf you have space for lease or tenants coming up on renewal, a clean building and walkway is one of the cheapest ways to show the property is cared for. We're fully insured and can work early or on weekends.\n\nWould you like a free estimate?\n\nThank you," } },
   { id: "tpl-rest", name: "Restaurants", forType: "Restaurant", focus: "the storefront, sidewalks, entryway, patio, drive-thru and dumpster pad", focusShort: "the sidewalk, entryway and dumpster pad",
-    subject: "Sidewalk and storefront cleaning for {business}", body: "Hi {first},\n\nMy name is Elias with Get It Clean Tampa Bay, a local pressure washing company in Palm Harbor. We help restaurants keep the outside as clean as the inside: storefronts, sidewalks, entryways, patios, drive-thrus and dumpster pads, including gum and grease stains.\n\nWe can work before you open or after you close, so customers never see us. Could I stop by and give {business} a free estimate?\n\nThank you," },
+    subject: "Sidewalk and storefront cleaning for {business}", body: "Hi {first},\n\nMy name is Elias with Get It Clean Tampa Bay, a local pressure washing company in Palm Harbor. We were in the area and noticed the buildup on the sidewalk and entryway at {business}.\n\nWe help restaurants keep the outside as clean as the inside: storefronts, sidewalks, entryways, patios, drive-thrus and dumpster pads, including gum and grease stains. We work before you open or after you close, so customers never see us.\n\nCould I stop by and give you a free estimate?\n\nThank you,",
+    alt: { subject: "Gum and grease out front at {business}", body: "Hi {first},\n\nThis is Elias with Get It Clean Tampa Bay in Palm Harbor. We were in the area and noticed the buildup out front at {business}.\n\nGum, grease and dark spots on the sidewalk are the first thing guests walk over. We have the equipment and cleaners to lift them, and we can come after closing so there's no disruption.\n\nWould a free estimate for the sidewalk, patio and dumpster pad be helpful?\n\nThank you," } },
   { id: "tpl-retail", name: "Retail businesses", forType: "Retail", focus: "storefronts, sidewalks, entrances, windows and parking areas", focusShort: "the storefront, sidewalk and entrance",
-    subject: "Storefront cleaning for {business}", body: "Hi {first},\n\nMy name is Elias, and I own Get It Clean Tampa Bay in Palm Harbor. We clean storefronts, sidewalks, entrances, windows and parking areas for local businesses.\n\nIt's the first thing customers see, and we can do it outside your business hours. Would you like a free estimate for {business}?\n\nThank you," },
+    subject: "Storefront cleaning for {business}", body: "Hi {first},\n\nMy name is Elias, and I own Get It Clean Tampa Bay in Palm Harbor. We were in the area and noticed the buildup on the storefront and sidewalk at {business}.\n\nWe clean storefronts, sidewalks, entrances, windows and parking areas for local businesses. It's the first thing customers see, and we can do it outside your business hours.\n\nWould you like a free estimate?\n\nThank you,",
+    alt: { subject: "First impressions at {business}", body: "Hi {first},\n\nThis is Elias with Get It Clean Tampa Bay, a local pressure washing company in Palm Harbor. We were in the area and noticed the buildup around the entrance at {business}.\n\nA clean entrance and sidewalk tells customers the store is cared for before they ever walk in. We can clean it early in the morning, before you open, and we're fully insured.\n\nCould I send you a free estimate?\n\nThank you," } },
   { id: "tpl-office", name: "Office buildings", forType: "Office building", focus: "building exteriors, entrances, walkways, windows and parking areas", focusShort: "the building, entrances and walkways",
-    subject: "Exterior cleaning for {business}", body: "Hi {first},\n\nMy name is Elias with Get It Clean Tampa Bay, a local exterior cleaning company in Palm Harbor. We take care of office buildings: building washes, entrances, walkways, windows and parking areas.\n\nWe can work early or on weekends so nobody's day is interrupted. Would a free estimate for {business} be helpful?\n\nThank you," },
+    subject: "Exterior cleaning for {business}", body: "Hi {first},\n\nMy name is Elias with Get It Clean Tampa Bay, a local exterior cleaning company in Palm Harbor. We were in the area recently and noticed the buildup on the building and walkways at {business}.\n\nWe take care of office buildings: building washes, entrances, walkways, windows and parking areas. We can work early or on weekends so nobody's day is interrupted.\n\nWould a free estimate be helpful?\n\nThank you,",
+    alt: { subject: "Building wash for {business}", body: "Hi {first},\n\nThis is Elias with Get It Clean Tampa Bay in Palm Harbor. We were in the area and noticed the buildup on the walls and entrance at {business}.\n\nIn Florida, mildew and algae come back on stucco and concrete every year. A soft wash cleans the building without high pressure, and we can schedule it on a weekend. We're fully insured and can send a certificate of insurance.\n\nWould you like a free estimate?\n\nThank you," } },
   { id: "tpl-general", name: "General commercial cleaning", forType: "Other commercial", focus: "building exteriors, concrete, sidewalks, entrances, windows and dumpster pads", focusShort: "the building, concrete and walkways",
-    subject: "Pressure washing for {business}", body: "Hi {first},\n\nMy name is Elias, and I own Get It Clean Tampa Bay in Palm Harbor. We do commercial pressure washing and soft washing: building exteriors, concrete, sidewalks, entrances, windows and dumpster pads.\n\nIf {business} could use a cleanup, I'd be happy to come by and send a free, no-pressure estimate.\n\nThank you," }
+    subject: "Pressure washing for {business}", body: "Hi {first},\n\nMy name is Elias, and I own Get It Clean Tampa Bay in Palm Harbor. We were in the area and noticed the buildup at {business}, so I wanted to reach out.\n\nWe do commercial pressure washing and soft washing: building exteriors, concrete, sidewalks, entrances, windows and dumpster pads.\n\nIf {business} could use a cleanup, I'd be happy to come by and send a free, no-pressure estimate.\n\nThank you,",
+    alt: { subject: "Quick question about {business}", body: "Hi {first},\n\nThis is Elias with Get It Clean Tampa Bay, a local pressure washing company in Palm Harbor. We were in the area and noticed the buildup on the concrete and building at {business}.\n\nWho handles exterior maintenance there? I'd like to offer a free estimate. We're fully insured and can work around your hours.\n\nThank you," } }
 ];
+const orSeedSteps = (t) => [{ thread: "new", subject: t.subject, body: t.body, alts: t.alt ? [{ subject: t.alt.subject, body: t.alt.body }] : [] }].concat(OR_FOLLOW.map(f => ({ thread: f.thread, subject: f.subject || "", body: f.body, alts: [] })));
 function orSeedTemplates() {
   const now = new Date().toISOString();
-  return OR_SEED.map(t => ({ id: t.id, doc: { kind: "otpl", name: t.name, forType: t.forType, focus: t.focus, focusShort: t.focusShort, starter: true, createdAt: now, updatedAt: now,
-    steps: [{ thread: "new", subject: t.subject, body: t.body, alts: [] }].concat(OR_FOLLOW.map(f => ({ thread: f.thread, subject: f.subject || "", body: f.body, alts: [] }))) } }));
+  return OR_SEED.map(t => ({ id: t.id, doc: { kind: "otpl", name: t.name, forType: t.forType, focus: t.focus, focusShort: t.focusShort, starter: true, seedVer: OR_SEED_VER, createdAt: now, updatedAt: now, steps: orSeedSteps(t) } }));
 }
+// the suggested answers for each kind of reply (Outreach > Replies > Suggested answer). The owner sends them himself from
+// Gmail; nothing here is sent by the CRM. {when} is the check-in day when one is scheduled.
+const OR_ANSWERS = {
+  interested: "Hi {first},\n\nThank you for getting back to me! I'd be glad to come out and take a look at {business}. What day and time works best for you this week or next?\n\nThank you,",
+  quote: "Hi {first},\n\nThank you for getting back to me. To give you an accurate price, I like to see the property and take a few measurements. It only takes about 15 minutes, and you don't need to be there. Is there a day this week or next that works, and is there anything specific you'd like included, like the sidewalks, building or pool deck?\n\nThank you,",
+  later: "Hi {first},\n\nThank you for letting me know. I'll reach back out around {when}. If anything comes up before then, just reply here and I'll get you on the schedule.\n\nThank you,",
+  notnow: "Hi {first},\n\nTotally understand, and thank you for the reply. I'll check in once around {when}. If anything comes up before then, just reply here.\n\nThank you,",
+  notint: "Hi {first},\n\nThank you for letting me know. If anything changes or you ever want a second quote, feel free to reach out.\n\nHave a great day,",
+  replied: "Hi {first},\n\nThank you for getting back to me. I appreciate you pointing me in the right direction. Would you mind sharing the best email for that person, or forwarding my note to them?\n\nThank you,",
+  coi: "Hi {first},\n\nAbsolutely. I've attached our certificate of insurance and W-9. Let me know a good day to come take a look and I'll put together a free estimate.\n\nThank you,"
+};
 // ---- the Outreach page (owner only) ----
-const OR_VERSION = 4;
+const OR_VERSION = 5;
 const OR_PARTS = (t) => { const o = {}; new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }).formatToParts(t).forEach(p => { if (p.type !== "literal") o[p.type] = +p.value; }); return { y: o.year, m: o.month, d: o.day, h: o.hour === 24 ? 0 : o.hour, mi: o.minute }; };
 const ORC = outreachCore(OR_PARTS);
 const OR_STATUS = [["new", "New Lead"], ["ready", "Ready to Contact"], ["contacted", "Contacted"], ["scheduled", "Follow-Up Scheduled"], ["replied", "Replied"], ["later", "Check Back Later"], ["interested", "Interested"], ["quote", "Quote Requested"], ["estimate", "Estimate Sent"], ["won", "Won"], ["lost", "Lost"], ["notint", "Not Interested"], ["unsub", "Unsubscribed"], ["bounced", "Bounced"]];
@@ -14516,7 +14555,7 @@ const OR_TYPE_RE = [["HOA / Condo association", /\b(hoa|h\.o\.a|homeowners?|home
   ["Commercial real estate", /\b(commercial|properties|holdings|investments|realty group|development|llc|partners)\b/i]];
 const OR_ISSUE = { missing_email: "No email", invalid_email: "Bad email", typo: "Email typo", no_mx: "Domain takes no email", blocked: "Never-email list", suppressed: "Opted out or bounced before", emailed_before: "Emailed before", in_crm: "Already in the CRM", dup_file: "Duplicate", role: "General inbox (info@)", missing_business: "No business name" };
 const OR_HARD = ["missing_email", "invalid_email", "typo", "no_mx", "blocked", "suppressed", "emailed_before", "in_crm"];
-const OR_KIND = { interested: ["Interested", "s-paid"], quote: ["Quote request", "s-paid"], later: ["Contact later", "s-followup"], replied: ["Replied", "s-selling"], notint: ["Not interested", "s-lost"], unsub: ["Opted out", "s-lost"], bounce: ["Bounced", "s-lost"], ooo: ["Out of office", ""], auto: ["Automatic reply", ""] };
+const OR_KIND = { interested: ["Interested", "s-paid"], quote: ["Quote request", "s-paid"], later: ["Contact later", "s-followup"], notnow: ["Not right now", "s-followup"], replied: ["Replied", "s-selling"], notint: ["Not interested", "s-lost"], unsub: ["Opted out", "s-lost"], bounce: ["Bounced", "s-lost"], ooo: ["Out of office", ""], auto: ["Automatic reply", ""] };
 const OR_TABS = [["dash", "Dashboard"], ["leads", "Leads"], ["camps", "Campaigns"], ["tpls", "Email templates"], ["approve", "Approve"], ["inbox", "Inbox"], ["stats", "Analytics"], ["settings", "Settings"]];
 const OR = { on: false, err: "", tab: "dash", leads: [], camps: [], tpls: [], msgs: [], reps: [], stats: [], sup: [], cfg: null, run: null, loaded: {}, lf: { q: "", st: "all", camp: "all", type: "all", issue: "all", page: 0 }, sel: new Set(), imp: null, rf: "need", sure: "", busy: false, apPage: 0 };
 const orOwner = () => !!(STANDALONE && window.GIC && window.GIC.me && (window.GIC.me() || {}).isOwner);
@@ -14557,7 +14596,7 @@ VIEWS.outreach = () => {
   if (!STANDALONE) return pageHead("Outreach", "Outreach works in the CRM website.");
   if (!orOwner()) return pageHead("Outreach", "Only the owner can use Outreach.");
   if (OR.err === "rules") return `${pageHead("Outreach", "")}<section class="panel"><div class="banner warn">Outreach needs the new database rules before it can load. Open <a href="https://console.firebase.google.com/project/${esc(((window.GIC_CONFIG || {}).firebase || {}).projectId || "")}/firestore/rules" target="_blank" rel="noopener">Firestore rules</a> in the Firebase console, paste the rules (button below) over what's there and tap Publish. Then reload this page.</div><div class="row"><button class="btn" data-oa="copy-rules">Copy the rules</button></div></section>`;
-  const t = OR.tab, drafts = OR.msgs.filter(m => m.status === "draft").length, need = OR.reps.filter(r => !r.handled && ["interested", "quote", "later", "replied"].includes(r.type)).length;
+  const t = OR.tab, drafts = OR.msgs.filter(m => m.status === "draft").length, need = OR.reps.filter(r => !r.handled && ["interested", "quote", "later", "notnow", "replied"].includes(r.type)).length;
   const seg = `<div class="seg or-tabs" role="group" aria-label="Outreach section">${OR_TABS.map(([k, n]) => `<button data-oa="tab" data-k="${k}" aria-pressed="${t === k}">${n}${k === "approve" && drafts ? ` <span class="num">(${drafts})</span>` : ""}${k === "inbox" && need ? ` <span class="num">(${need})</span>` : ""}</button>`).join("")}</div>`;
   const body = { dash: orDash, leads: orLeadsTab, camps: orCampsTab, tpls: orTplsTab, approve: orApproveTab, inbox: orInboxTab, stats: orStatsTab, settings: orSettingsTab }[t] || orDash;
   return `${pageHead("Outreach", "Commercial leads and email campaigns from your Gmail", `<button class="btn" data-oa="upload">Upload leads</button><button class="btn primary" data-oa="new-camp">New campaign</button>`)}
@@ -14609,7 +14648,7 @@ function orDash() {
   const contacted = OR.leads.filter(l => (+l.sent || 0) > 0).length, active = OR.camps.filter(c => c.status === "active").length;
   const opp = OR.leads.filter(l => ["interested", "quote", "estimate", "won"].includes(l.status)).length;
   const k = (lab, val, hint) => `<div class="kpi"><span class="lab">${lab}</span><span class="val num">${val}</span>${hint ? `<span class="hint">${hint}</span>` : ""}</div>`;
-  const hot = OR.reps.filter(r => !r.handled && ["interested", "quote", "later", "replied"].includes(r.type)).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 6);
+  const hot = OR.reps.filter(r => !r.handled && ["interested", "quote", "later", "notnow", "replied"].includes(r.type)).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 6);
   const drafts = OR.msgs.filter(m => m.status === "draft").length;
   return `<div class="kpis">${k("Leads imported", OR.leads.length)}${k("Emails sent", T.sent)}${k("Sent today", +today.sent || 0)}${k("Active campaigns", active)}</div>
     <div class="kpis">${k("Leads contacted", contacted)}${k("Total replies", T.replies)}${k("Positive replies", T.positive)}${k("Quote requests", T.quotes)}</div>
@@ -14848,6 +14887,7 @@ async function orStopLeads(ls, why, back) {
 function orTplsTab() {
   const ts = OR.tpls.slice().sort((a, b) => String(a.name).localeCompare(String(b.name)));
   return `<section class="panel flush"><div class="panel-h"><h2>Email templates</h2><button class="btn sm primary" data-oa="tpl-new">New template</button></div>
+    ${orSeedOld().length ? `<div class="banner pad">New starter words are ready for ${plural(orSeedOld().length, "starter template")}: two versions of the first email for each kind of business, the same later emails. <button class="btn sm primary" data-oa="tpl-seed">${OR.sure === "seed" ? "Tap again to update" : "Use the new words"}</button><br><span class="muted">This replaces the emails in the starter templates (if you changed one, your changes are replaced). Templates you made yourself aren't touched, and emails already waiting under Approve keep their words.</span></div>` : ""}
     <p class="note pad">Each template is a set of emails: the first one, then the later ones a campaign sends on its schedule. Use {first}, {business}, {city}, {focus}, {focus_short}, {season} and {season_line} to fill in each lead's details. A campaign set to “match each business type” uses the template made for the lead's type.</p>
     ${ts.length ? `<div class="list">${ts.map(t => `<div class="item static flow"><div class="main-col"><span class="t">${esc(t.name)} ${t.forType ? `<span class="chip">For ${esc(t.forType)}</span>` : ""}</span><span class="s">${plural((t.steps || []).length, "email")} · ${esc(((t.steps || [])[0] || {}).subject || "")}</span></div><div class="row"><button class="btn sm" data-oa="tpl-edit" data-id="${esc(t.id)}">Edit</button><button class="btn sm" data-oa="tpl-dup" data-id="${esc(t.id)}">Copy</button><button class="btn sm danger" data-oa="tpl-del" data-id="${esc(t.id)}">${OR.sure === "tdel-" + t.id ? "Tap again" : "Delete"}</button></div></div>`).join("")}</div>` : `<div class="empty">No templates yet.</div>`}</section>`;
 }
@@ -14945,16 +14985,16 @@ async function orSkip(m, stop) {
 // ---- Email them later: a check-in on a day the owner picks ----
 function orLaterBox(l) {
   if (l.status === "later" && l.later) return `<div class="banner">Check-in email scheduled for <b>${esc(orDayT(l.later.at))}</b>${l.pending ? " (written, waiting under Approve)" : ""}. <button class="btn sm" data-oa="later" data-id="${esc(l.id)}">Change</button> <button class="btn sm" data-oa="later-cancel" data-id="${esc(l.id)}">Cancel it</button></div>`;
-  const human = OR.reps.some(r => r.leadId === l.id && ["interested", "quote", "later", "replied"].includes(r.type));
+  const human = OR.reps.some(r => r.leadId === l.id && ["interested", "quote", "later", "notnow", "replied"].includes(r.type));
   return human && !["unsub", "bounced", "notint"].includes(l.status) ? `<div class="row"><button class="btn" data-oa="later" data-id="${esc(l.id)}">Email them later</button></div>` : "";
 }
 // the reply a check-in answers: the one tapped, else their latest real answer
-const orLaterRep = (l, rid) => OR.reps.find(r => r.id === rid) || OR.reps.filter(r => r.leadId === l.id && ["interested", "quote", "later", "replied"].includes(r.type)).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0] || null;
-function orLaterModal(id, rid) {
+const orLaterRep = (l, rid) => OR.reps.find(r => r.id === rid) || OR.reps.filter(r => r.leadId === l.id && ["interested", "quote", "later", "notnow", "replied"].includes(r.type)).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0] || null;
+function orLaterModal(id, rid, kind) {
   const l = orLead(id); if (!l) return; const r = orLaterRep(l, rid), s = orCfg(), today = ORC.ymdOf(new Date());
-  const cur = l.status === "later" && l.later ? l.later : null;
-  const guess = cur ? ORC.ymdOf(new Date(cur.at)) : ORC.laterGuess(r ? r.snippet : "", new Date(), s);
-  const body = cur ? cur.body : ORC.fill(ORC.LATER_BODY, l);
+  const cur = l.status === "later" && l.later ? l.later : null, nn = (kind || (r && r.type)) === "notnow";
+  const guess = cur ? ORC.ymdOf(new Date(cur.at)) : ORC.laterGuess(r ? r.snippet : "", new Date(), s, nn ? 6 : 3);
+  const body = cur ? cur.body : ORC.fill(nn ? ORC.NOTNOW_BODY : ORC.LATER_BODY, l);
   const picks = [["2 weeks", ORC.sendDayFrom(ORC.addD(today, 14), s)], ["1 month", ORC.sendDayFrom(ORC.addM(today, 1), s)], ["3 months", ORC.sendDayFrom(ORC.addM(today, 3), s)], ["6 months", ORC.sendDayFrom(ORC.addM(today, 6), s)]];
   showModal(`<div class="sh"><h2>Email ${esc(l.business || l.email)} later</h2><button class="x" data-close="1" aria-label="Close">×</button></div><div class="sb"><section class="panel">
     ${r ? `<p class="note"><b>They wrote</b> (${esc(orWhen(r.at))}):</p><div class="note" style="white-space:pre-wrap;max-height:9em;overflow:auto;border-left:3px solid var(--line,#ddd);padding-left:10px">${esc(r.snippet || "")}</div>` : ""}
@@ -14989,6 +15029,27 @@ async function orLaterSave(id, rid) {
   closeModal(); toast("Scheduled for " + orDayT(when) + (send !== day ? " (the next sending day)" : ""));
 }
 
+// the starter templates still on the first words (Templates > Use the new words)
+const orSeedOld = () => OR.tpls.filter(t => t.starter !== false && OR_SEED.some(x => x.id === t.id) && (+t.seedVer || 1) < OR_SEED_VER);
+// ---- Suggested answer: words for the owner to copy into Gmail (nothing is sent from here) ----
+const OR_ANS_KINDS = [["interested", "Interested"], ["quote", "Quote request"], ["later", "Check back later"], ["notnow", "Not right now"], ["notint", "Not interested"], ["replied", "Wrong person"], ["coi", "Insurance and W-9"]];
+function orAnswerModal(rid, k) {
+  const r = OR.reps.find(x => x.id === rid); if (!r) return; const l = orLead(r.leadId) || { business: r.business, email: r.email }, s = orCfg();
+  const key = k || (OR_ANSWERS[r.type] ? r.type : "replied");
+  const at = l.status === "later" && l.later && l.later.at ? l.later.at : ORC.at(ORC.laterGuess(r.snippet || "", new Date(), s, key === "notnow" ? 6 : 3), s.start).toISOString();
+  const when = new Date(at).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "America/New_York" });
+  const text = ORC.fill(OR_ANSWERS[key] || OR_ANSWERS.replied, l, { when });
+  showModal(`<div class="sh"><h2>Suggested answer</h2><button class="x" data-close="1" aria-label="Close">×</button></div><div class="sb"><section class="panel">
+    <p class="note"><b>${esc(l.business || r.from)}</b> wrote (${esc(orWhen(r.at))}):</p><div class="note" style="white-space:pre-wrap;max-height:8em;overflow:auto;border-left:3px solid var(--line,#ddd);padding-left:10px">${esc(r.snippet || "")}</div>
+    <div class="form" data-keep>
+      <label class="f">Answer for<select id="oan-kind" data-r="${esc(r.id)}">${OR_ANS_KINDS.map(([v, n]) => `<option value="${v}" ${v === key ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
+      <label class="f full">The words<textarea id="oan-body" rows="9">${esc(text)}</textarea></label>
+    </div>
+    <p class="note">Copy it, open the conversation in Gmail and paste it into your reply. Nothing is sent from the CRM. ${key === "coi" ? "Attach the certificate of insurance and W-9 in Gmail first. " : ""}${key === "notint" ? "An answer is optional here. " : ""}Gmail adds your signature.</p>
+    <div class="row"><button class="btn primary" data-oa="rep-answer-copy">Copy</button>${r.threadId ? `<a class="btn" href="https://mail.google.com/mail/u/0/#all/${esc(r.threadId)}" target="_blank" rel="noopener">Open in Gmail</a>` : ""}</div>
+  </section></div>`, true);
+}
+
 // ---- Inbox ----
 function orRepRow(r, short) {
   const l = orLead(r.leadId) || {}, k = OR_KIND[r.type] || [r.type, ""];
@@ -14997,13 +15058,13 @@ function orRepRow(r, short) {
     <div style="white-space:pre-wrap;max-height:${short ? "4.5em" : "16em"};overflow:hidden">${esc(r.snippet || "")}</div>
     ${short ? "" : `<div class="row" style="flex-wrap:wrap">${r.threadId ? `<a class="btn sm" href="https://mail.google.com/mail/u/0/#all/${esc(r.threadId)}" target="_blank" rel="noopener">Open in Gmail</a>` : ""}<button class="btn sm" data-oa="open-lead" data-id="${esc(r.leadId)}">Lead</button>
       <select data-or-kind="${esc(r.id)}" aria-label="What it was">${Object.keys(OR_KIND).map(x => `<option value="${x}" ${r.type === x ? "selected" : ""}>${esc(OR_KIND[x][0])}</option>`).join("")}</select>
-      <button class="btn sm" data-oa="rep-handled" data-id="${esc(r.id)}">${r.handled ? "Not handled" : "Mark handled"}</button>${l.id && ["interested", "quote", "later", "replied"].includes(r.type) ? (l.status === "later" && l.later ? `<button class="btn sm" data-oa="later" data-id="${esc(l.id)}" data-r="${esc(r.id)}">Check-in ${esc(orDayT(l.later.at))}</button>` : `<button class="btn sm${r.type === "later" ? " primary" : ""}" data-oa="later" data-id="${esc(l.id)}" data-r="${esc(r.id)}">Email them later</button>`) : ""}${l.id && !l.crmLeadId && ["interested", "quote", "later", "replied"].includes(r.type) ? `<button class="btn sm" data-oa="lead-crm" data-id="${esc(l.id)}">Add to CRM pipeline</button>` : ""}</div>`}
+      <button class="btn sm" data-oa="rep-handled" data-id="${esc(r.id)}">${r.handled ? "Not handled" : "Mark handled"}</button>${["interested", "quote", "later", "notnow", "replied", "notint"].includes(r.type) ? `<button class="btn sm" data-oa="rep-answer" data-id="${esc(r.id)}">Suggested answer</button>` : ""}${l.id && ["interested", "quote", "later", "notnow", "replied"].includes(r.type) ? (l.status === "later" && l.later ? `<button class="btn sm" data-oa="later" data-id="${esc(l.id)}" data-r="${esc(r.id)}">Check-in ${esc(orDayT(l.later.at))}</button>` : `<button class="btn sm${r.type === "later" ? " primary" : ""}" data-oa="later" data-id="${esc(l.id)}" data-r="${esc(r.id)}">Email them later</button>`) : ""}${l.id && !l.crmLeadId && ["interested", "quote", "later", "notnow", "replied"].includes(r.type) ? `<button class="btn sm" data-oa="lead-crm" data-id="${esc(l.id)}">Add to CRM pipeline</button>` : ""}</div>`}
   </div>`;
 }
 function orInboxTab() {
-  const f = OR.rf, chips = [["need", "Needs you"], ["all", "All"], ["interested", "Interested"], ["quote", "Quotes"], ["later", "Later"], ["replied", "Replied"], ["notint", "Not interested"], ["unsub", "Opt-outs"], ["bounce", "Bounces"], ["auto", "Automatic"]];
-  const rs = OR.reps.filter(r => f === "all" || (f === "need" ? !r.handled && ["interested", "quote", "later", "replied"].includes(r.type) : f === "auto" ? ["auto", "ooo"].includes(r.type) : r.type === f)).sort((a, b) => String(b.at).localeCompare(String(a.at)));
-  return `<section class="panel flush"><div class="panel-h"><h2>Replies</h2></div><p class="note pad">Every answer to an outreach email shows here (the sender reads your Gmail every 5 minutes). Anyone who writes back stops getting the campaign emails. Answer them in Gmail (the replies are in your inbox as usual). If someone asks you to get back to them later, tap <b>Email them later</b>: pick the day and the words, and it goes out that morning as a reply in the same conversation. If one is labeled wrong, change it here.</p>
+  const f = OR.rf, chips = [["need", "Needs you"], ["all", "All"], ["interested", "Interested"], ["quote", "Quotes"], ["later", "Later / not now"], ["replied", "Replied"], ["notint", "Not interested"], ["unsub", "Opt-outs"], ["bounce", "Bounces"], ["auto", "Automatic"]];
+  const rs = OR.reps.filter(r => f === "all" || (f === "need" ? !r.handled && ["interested", "quote", "later", "notnow", "replied"].includes(r.type) : f === "auto" ? ["auto", "ooo"].includes(r.type) : f === "later" ? ["later", "notnow"].includes(r.type) : r.type === f)).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  return `<section class="panel flush"><div class="panel-h"><h2>Replies</h2></div><p class="note pad">Every answer to an outreach email shows here (the sender reads your Gmail every 5 minutes). Anyone who writes back stops getting the campaign emails. Answer them in Gmail (the replies are in your inbox as usual). When someone writes “check back later this year” or “not right now”, one check-in is scheduled by itself on the day they named (6 months for a plain “not now”), shown on their reply as <b>Check-in</b> with the day; it waits under Approve, and you can change the day or words or cancel it. For anyone else, tap <b>Email them later</b> to pick a day yourself. <b>Suggested answer</b> gives you words to copy into Gmail. If one is labeled wrong, change it here.</p>
     <div class="pad chips">${chips.map(([k, t]) => `<button data-oa="rf" data-k="${k}" aria-pressed="${f === k}">${t}</button>`).join("")}</div>
     ${rs.length ? `<div class="list">${rs.slice(0, 200).map(r => orRepRow(r, false)).join("")}</div>` : `<div class="empty">Nothing here.</div>`}</section>`;
 }
@@ -15048,6 +15109,7 @@ function orSettingsTab() {
       <label class="f">Pause everything if this % bounce<input type="number" id="os-bounce" min="1" max="20" value="${esc(s.bouncePause)}"></label>
       <label class="check full"><input type="checkbox" id="os-ai" ${s.ai ? "checked" : ""}> AI fits each email to the business (campaigns can turn it off too)</label>
       <label class="check full"><input type="checkbox" id="os-notify" ${s.notifyEmail ? "checked" : ""}> Email me when someone is interested or asks for a quote (your phone also gets a CRM notification if notifications are on)</label>
+      <label class="check full"><input type="checkbox" id="os-later" ${s.autoLater ? "checked" : ""}> When someone writes back “later this year” or “not right now”, schedule one check-in by itself on the day they named (it always waits under Approve)</label>
       <label class="check full"><input type="checkbox" id="os-unsub" ${s.unsubLink ? "checked" : ""}> Add an unsubscribe link to each email (needs step 6 below)</label>
     </div><p class="note">Gmail lets a regular Gmail account send about 500 emails a day in total, but sending a lot of cold email from a new pattern is what gets accounts flagged. Holidays are always skipped. Your email blasts and these emails share the Gmail limit.</p>
     <div class="row"><button class="btn primary" data-oa="os-save">Save</button></div></section>
@@ -15090,7 +15152,7 @@ const OR_MANIFEST = JSON.stringify({ timeZone: "America/New_York", runtimeVersio
 function orSettingsRead() {
   const v = (id) => ($("#" + id) || {}).value, c = (id) => !!($("#" + id) || {}).checked;
   const days = [...document.querySelectorAll("[data-os-day]")].filter(x => x.checked).map(x => +x.dataset.osDay);
-  return { dailyLimit: Math.max(1, Math.min(300, Math.round(+v("os-limit") || 0))), maxGmailDay: Math.max(10, Math.min(450, Math.round(+v("os-gmax") || 0))), warmup: c("os-warm"), start: v("os-start"), end: v("os-end"), days, bouncePause: Math.max(1, Math.min(20, +v("os-bounce") || 5)), ai: c("os-ai"), notifyEmail: c("os-notify"), unsubLink: c("os-unsub") };
+  return { dailyLimit: Math.max(1, Math.min(300, Math.round(+v("os-limit") || 0))), maxGmailDay: Math.max(10, Math.min(450, Math.round(+v("os-gmax") || 0))), warmup: c("os-warm"), start: v("os-start"), end: v("os-end"), days, bouncePause: Math.max(1, Math.min(20, +v("os-bounce") || 5)), ai: c("os-ai"), notifyEmail: c("os-notify"), unsubLink: c("os-unsub"), autoLater: c("os-later") };
 }
 
 // ---- taps ----
@@ -15170,6 +15232,9 @@ document.addEventListener("click", async (e) => {
       case "ap-page": OR.apPage += +t.dataset.n; render(); break;
       case "rf": OR.rf = t.dataset.k; render(); break;
       case "later": orLaterModal(id, t.dataset.r || ""); break;
+      case "rep-answer": orAnswerModal(id); break;
+      case "rep-answer-copy": await copy((($("#oan-body") || {}).value || "").trim(), "Answer"); break;
+      case "tpl-seed": { if (!orSure("seed")) { render(); break; } const old = orSeedOld(); for (const t of old) { const sd = OR_SEED.find(x => x.id === t.id); await orUpd("otpl", t.id, { steps: orSeedSteps(sd), focus: sd.focus, focusShort: sd.focusShort, seedVer: OR_SEED_VER, updatedAt: orNow() }); } toast("Updated " + plural(old.length, "template")); break; }
       case "later-pick": { const i = $("#olt-day"); if (i) i.value = t.dataset.d; break; }
       case "later-save": await orLaterSave(id, t.dataset.r || ""); break;
       case "later-cancel": { const l = orLead(id); if (l) { await orLaterCancel(l, "You canceled the check-in"); await orUpd("olead", l.id, { status: "replied", laterAt: null, pending: null, updatedAt: orNow(), hist: orHist(l, "You canceled the check-in") }); toast("Check-in canceled"); closeModal(); } break; }
@@ -15195,12 +15260,14 @@ document.addEventListener("change", (e) => {
   if (el.id === "or-imp-type" && OR.imp) { OR.imp.type = el.value; orImpDraw(); return; }
   if (el.id === "or-imp-list" && OR.imp) { OR.imp.list = el.value; return; }
   const f = { "or-f-st": "st", "or-f-camp": "camp", "or-f-type": "type", "or-f-issue": "issue" }[el.id]; if (f) { OR.lf[f] = el.value; OR.lf.page = 0; render(); return; }
+  if (el.id === "oan-kind") { orAnswerModal(el.dataset.r, el.value); return; }
   if (el.dataset && el.dataset.orKind) { const r = OR.reps.find(x => x.id === el.dataset.orKind); if (!r) return; const k = el.value, l = orLead(r.leadId), now = orNow();
     orUpd("oreply", r.id, { type: k, relabeled: true, updatedAt: now }).then(async () => {
       if (!l) return; const st = ORC.KIND_STATUS[k];
       if (st && l.status !== st) { if (OR_ACTIVE.includes(l.status)) await orStopLeads([l], "Reply marked " + OR_KIND[k][0], false); await orUpd("olead", l.id, { status: st, updatedAt: now, hist: orHist(l, "Reply marked " + OR_KIND[k][0]) }); }
       if (["unsub", "notint", "bounce"].includes(k) && ORC.validEmail(l.email)) await orSet("osup", ORC.keyOf(l.email), { kind: "osup", email: ORC.keyOf(l.email), why: k === "bounce" ? "bounced" : k, at: now, by: "owner" });
       toast("Changed");
+      if (["later", "notnow"].includes(k) && !(l.status === "later" && l.later)) setTimeout(() => orLaterModal(l.id, r.id, k), 300);
     }).catch(() => toast("Couldn't save. Check your connection.")); return; }
   if (el.closest && el.closest("#view") && S.view === "outreach" && OR.tab === "settings" && /^os-|^$/.test(el.id || "") ) OR.dirty = true;
 });
