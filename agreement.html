@@ -11,7 +11,9 @@
      It reads one shared/{key} document (kind "agreement"), which the database rules let anyone with the long random key
      open, and the customer signs it once: shared/{key}/sign/main, which the rules let anyone with the key make but nobody
      change. Nothing else in the CRM can be reached from here. What it shows is the agreement as it was made (its wording
-     is saved with it), so a later change to the CRM never changes an agreement already sent or signed. -->
+     is saved with it), so a later change to the CRM never changes an agreement already sent or signed.
+     One for a business or an association (signFor, elias 2026-12-08) has its name on the signature box, and the signer
+     types their title too (kept with their name). One without it shows exactly as before. -->
 <style>
   :root { --bg: #eef1f7; --paper: #fff; --ink: #14213d; --muted: #5b6475; --line: #dde2ec; --soft: #f5f7fb; --accent: #1d43d8; --good: #17794a; --goodbg: #e8f5ee; --bad: #b42318; --page-ink: #14213d; --page-muted: #5b6475; }
   @media (prefers-color-scheme: dark) { :root { --bg: #0f1420; --page-ink: #e8ecf4; --page-muted: #a3acbd; } }
@@ -34,6 +36,7 @@
   td.num, th.num { text-align: right; white-space: nowrap; }
   td .s { display: block; color: var(--muted); font-size: 14px; margin-top: 2px; }
   tr.tot td { font-weight: 700; border-bottom: 0; border-top: 2px solid var(--ink); }
+  .tw { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .note { color: var(--muted); }
   .sigs { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 10px; }
   .sigbox { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-height: 150px; display: flex; flex-direction: column; }
@@ -86,7 +89,7 @@
     main { max-width: none; padding: 0; }
     .paper { box-shadow: none; border-radius: 0; padding: 0; }
     .sign, .after, footer, .noprint, .banner, .msg { display: none !important; }
-    h2 { break-after: avoid; } tr, .sigbox { break-inside: avoid; }
+    h2 { break-after: avoid; } tr, .sigbox { break-inside: avoid; } .tw { overflow: visible; }
   }
 </style>
 </head>
@@ -186,17 +189,21 @@
       else if (b.p != null) paper.appendChild(para("p", b.p));
       else if (b.note != null) { var n = para("p", b.note); n.className = "note"; paper.appendChild(n); }
       else if (Array.isArray(b.ul)) { var ul = el("ul"); b.ul.forEach(function (x) { ul.appendChild(para("li", x)); }); paper.appendChild(ul); }
-      else if (b.table) paper.appendChild(table(b.table));
+      else if (b.table) {
+        // a wide table (more than 2 columns, only in one written by hand) scrolls on its own on a phone
+        var tt = table(b.table), cols = (b.table.head || (b.table.rows || [])[0] || []).length;
+        if (cols > 2) { var tw = el("div", "tw"); tw.appendChild(tt); paper.appendChild(tw); } else paper.appendChild(tt);
+      }
     });
     // the signatures: theirs (once signed), and the business's, given when the agreement was sent
     paper.appendChild(el("h2", null, "Signatures"));
     paper.appendChild(el("p", null, a.bothText || "By signing, both sides agree to the plan above."));
     var sigs = el("div", "sigs");
-    var cu = el("div", "sigbox"); cu.id = "sig-customer"; cu.appendChild(el("span", "lab", "Customer"));
+    var cu = el("div", "sigbox"); cu.id = "sig-customer"; cu.appendChild(el("span", "lab", a.signFor ? String(a.signFor) : "Customer"));
     var ink = el("div", "ink");
     if (SIG) { var im = el("img"); im.src = SIG.sig; im.alt = "Signature of " + SIG.name; ink.appendChild(im); }
     else ink.appendChild(el("span", "wait", "Not signed yet"));
-    cu.appendChild(ink); cu.appendChild(el("span", "name", SIG ? SIG.name : (a.customer || "")));
+    cu.appendChild(ink); cu.appendChild(el("span", "name", SIG ? SIG.name : a.signFor ? "" : (a.customer || "")));
     if (SIG) cu.appendChild(el("span", "when", "Signed electronically " + when(SIG.at)));
     sigs.appendChild(cu);
     var bz = el("div", "sigbox"); bz.appendChild(el("span", "lab", biz.name || "Get It Clean Tampa Bay"));
@@ -215,9 +222,11 @@
   function signForm(a) {
     var s = el("section", "sign noprint"); s.id = "sign";
     s.appendChild(el("h2", null, "Sign this agreement"));
-    s.appendChild(el("p", "note", "Read the agreement above, then type your full name and sign below."));
+    s.appendChild(el("p", "note", a.signFor ? "Read the agreement above, then type your full name and your title, and sign below for " + a.signFor + "." : "Read the agreement above, then type your full name and sign below."));
     var lab = el("label", "f", "Your full name"); lab.setAttribute("for", "sg-name"); s.appendChild(lab);
     var nm = el("input"); nm.type = "text"; nm.id = "sg-name"; nm.autocomplete = "name"; nm.maxLength = 100; nm.placeholder = "First and last name"; s.appendChild(nm);
+    var ti = null;
+    if (a.signFor) { var tl = el("label", "f", "Your title"); tl.setAttribute("for", "sg-title"); s.appendChild(tl); ti = el("input"); ti.type = "text"; ti.id = "sg-title"; ti.autocomplete = "organization-title"; ti.maxLength = 50; ti.placeholder = "For example: Board President"; s.appendChild(ti); }
     s.appendChild(el("div", "f", "Your signature"));
     var seg = el("div", "seg"); seg.setAttribute("role", "group"); seg.setAttribute("aria-label", "How to sign");
     var bDraw = el("button", null, "Draw it"), bType = el("button", null, "Use my typed name"); bDraw.type = bType.type = "button"; bDraw.id = "sg-draw"; bType.id = "sg-type";
@@ -256,11 +265,14 @@
     }
     bDraw.onclick = function () { setMode("draw"); }; bType.onclick = function () { setMode("type"); };
     function name() { return nm.value.replace(/\s+/g, " ").trim(); }
+    function title() { return ti ? ti.value.replace(/\s+/g, " ").trim() : ""; }
+    // what's saved as who signed: the name, and for a business or an association their title after it
+    function who() { return (ti ? name().slice(0, 100 - 2 - Math.min(48, title().length)) + ", " + title().slice(0, 48) : name()).slice(0, 100); }
     function check() {
       tScript.textContent = name() || "Type your name above";
-      go.disabled = !(name().length >= 2 && cb.checked && (mode === "type" || inked));
+      go.disabled = !(name().length >= 2 && (!ti || title().length >= 2) && cb.checked && (mode === "type" || inked));
     }
-    nm.addEventListener("input", check); cb.addEventListener("change", check);
+    nm.addEventListener("input", check); cb.addEventListener("change", check); if (ti) ti.addEventListener("input", check);
     var lastW = 0; window.addEventListener("resize", function () { var w = pad.getBoundingClientRect().width; if (mode === "draw" && w && Math.abs(w - lastW) > 1) { lastW = w; size(); } });
     setTimeout(function () { setMode("draw"); lastW = pad.getBoundingClientRect().width; }, 0);
 
@@ -285,7 +297,7 @@
       err.hidden = true; go.disabled = true; go.textContent = "Signing…";
       var sig; try { sig = picture(); } catch (x) { fail("Couldn't save your signature here. Try Use my typed name instead."); return; }
       if (sig.length > 190000) { fail("That signature is too big to save. Tap Clear and sign again."); return; }
-      var body = { writes: [{ update: { name: docName, fields: { name: { stringValue: name() }, sig: { stringValue: sig }, agreed: { booleanValue: true }, ua: { stringValue: String(navigator.userAgent || "").slice(0, 300) } } },
+      var body = { writes: [{ update: { name: docName, fields: { name: { stringValue: who() }, sig: { stringValue: sig }, agreed: { booleanValue: true }, ua: { stringValue: String(navigator.userAgent || "").slice(0, 300) } } },
         currentDocument: { exists: false }, updateTransforms: [{ fieldPath: "at", setToServerValue: "REQUEST_TIME" }] }] };
       fetch(base + ":commit" + q, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
         .then(function (r) { return r.ok; }, function () { return false; })

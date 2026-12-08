@@ -13302,6 +13302,12 @@ function fbConnRow() {
 //                            (a copy of the signed agreement kept with the estimate, so it's in the CRM and its backups).
 // Signed shows on the estimate, in the lead's Quotes & jobs (View opens the signed copy, which prints or saves as a PDF)
 // and in its history. Nothing is sent by the CRM: Text it opens Quo with the message typed, and elias sends it.
+// Write my own (elias, 2026-12-08: "make it so that I could make service agreements in the future that are different ...
+// I don't want this agreement or any other agreements to affect Ron's agreement. They all need to be their separate page
+// or separate link ... Make it easy to do as well"): the same box, with the wording typed or pasted in (headings, lists,
+// tables), starting from the plan wording for that estimate, a blank page, or an earlier one of his own. It's saved as the
+// same kind of agreement (its own key, its wording kept with it), so it changes no other agreement or link. One for a
+// business or an association (signFor) shows its name on the signature box and asks the signer for their title too.
 const AG_SITE = () => (window.GIC_CONFIG && window.GIC_CONFIG.agreeSite) || "https://getitcleantb.github.io/sign/";
 const agUrl = (key) => AG_SITE() + "#k=" + key;
 // the CRM's own copy of the page, to look at one (no sign box)
@@ -13310,7 +13316,7 @@ const AG_BIZ = () => ({ name: BUSINESS.name, address: "3858 Keystone Way, Palm H
 const AG_EVERY = [1, 2, 3, 4, 6, 12];
 const AG_RULES_MSG = "Agreement links need the newest database rules, and they aren't published yet.";
 let AG = null; // the box: { q (the editor copy it's for), mode "form" | "made", body, ask (asking before a new link) }
-["ag-name", "ag-addr", "ag-every", "ag-visits", "ag-first", "ag-body", "ag-link"].forEach(id => LIVE_IDS.add(id));
+["ag-name", "ag-addr", "ag-every", "ag-visits", "ag-first", "ag-body", "ag-link", "ag-who", "ag-org", "ag-title", "ag-from", "ag-text"].forEach(id => LIVE_IDS.add(id));
 const agLive = (q) => (q && q.id && S.quotes.find(x => x.id === q.id)) || null;
 const agOf = (q) => { const a = q && q.agree; return a && a.key ? a : null; };
 const agMoney = (n) => money(Math.round((Number(n) || 0) * 100) / 100, true);
@@ -13375,8 +13381,104 @@ function agBuild(q, f) {
 }
 // the text that goes with the link (typed into Quo; elias sends it)
 function agBody(q, url) {
-  const l = leadById(q.leadId), first = (l && String(l.name || "").trim().split(/\s+/)[0]) || "there";
-  return `Hi ${first}, this is ${BUSINESS.owner} with ${BUSINESS.name}. Here's the service agreement for your plan. You can read it and sign it online here: ${url}`;
+  const l = leadById(q.leadId), first = (l && String(l.name || "").trim().split(/\s+/)[0]) || "there", own = !!(agOf(agLive(q) || q) || {}).custom;
+  return `Hi ${first}, this is ${BUSINESS.owner} with ${BUSINESS.name}. Here's the service agreement${own ? "" : " for your plan"}. You can read it and sign it online here: ${url}`;
+}
+
+// ---- Write my own: the wording as text, and back ----
+// In the box: "# Heading" (or, in text pasted with no # at all, a short line of its own with no ending punctuation),
+// "- " for a list, rows with | between the cells (or tabs, as a table copied from a document pastes) for a table, its first
+// row the headings, "**words**" in bold, and "//" in a table cell for a smaller line under it. A Signatures section at the
+// end is left out (the page has its own), and its first line is the one above the signature boxes.
+const AG_BLANK = "# Parties and property\nThis agreement is between **Get It Clean Tampa Bay** and **the customer** for the property at **the address**.\n\n# Services\n| Service | Price |\n| House soft wash | $400.00 |\n\n# Payment\nPayment is due when each visit is finished. No payment is due in advance.\n\n# Canceling\n- The customer can cancel at any time.\n";
+function agRuns(s) {
+  s = String(s || "").replace(/\s+/g, " ").trim();
+  if (!/\*\*[^*]+\*\*/.test(s)) return s;
+  const out = []; s.split(/\*\*([^*]+)\*\*/).forEach((x, i) => { if (x) out.push(i % 2 ? [x, 1] : [x]); });
+  return out;
+}
+const agPlain = (v) => Array.isArray(v) ? v.map(r => (r && r[0]) || "").join("") : String(v || "");
+const AG_NUM = /^\(?-?\$?-?[\d,]+(?:\.\d+)?%?\)?$/;
+function agCell(s) {
+  s = String(s || "").replace(/\s+/g, " ").trim();
+  const b = /^\*\*(.+)\*\*$/.exec(s); if (b && !/\*\*/.test(b[1])) return { b: b[1].trim() };
+  const i = s.indexOf(" // "); if (i > 0) return { t: s.slice(0, i).trim(), s: s.slice(i + 4).trim() };
+  return s.replace(/\*\*/g, "");
+}
+function agTable(rows) {
+  const w = Math.max(...rows.map(r => r.length)), fill = (r) => r.concat(Array(w - r.length).fill(""));
+  const head = rows.length > 1 ? fill(rows[0]).map(agCell) : null, body = (rows.length > 1 ? rows.slice(1) : rows).map(r => fill(r).map(agCell));
+  const num = []; for (let i = 1; i < w; i++) { const v = body.map(r => agPlain(typeof r[i] === "object" ? (r[i].b != null ? r[i].b : r[i].t) : r[i]).trim()).filter(Boolean); if (v.length && v.every(x => AG_NUM.test(x.replace(/\s/g, "")))) num.push(i); }
+  return { table: Object.assign(head ? { head } : {}, { num, rows: body }) };
+}
+function agParse(text, title) {
+  const lines = String(text || "").replace(/\r\n?/g, "\n").replace(/\u00a0/g, " ").split("\n"), hashes = lines.some(x => /^\s{0,3}#{1,6}\s+\S/.test(x));
+  let blocks = [], para = null, list = null, rows = null;
+  const flush = () => {
+    if (para) blocks.push({ p: agRuns(para.join(" ")), one: para.length === 1 }); if (list) blocks.push({ ul: list.map(agRuns) }); if (rows) blocks.push(agTable(rows));
+    para = list = rows = null;
+  };
+  lines.forEach(raw => {
+    const t = raw.trim(); let m;
+    if (!t) { flush(); return; }
+    if ((m = /^#{1,6}\s+(.+)$/.exec(t))) { flush(); blocks.push({ h: m[1].replace(/\*\*/g, "").replace(/\s+#*$/, "").trim() }); return; }
+    if (raw.split("\t").filter(c => c.trim()).length >= 2 || /^\|.*\|$/.test(t)) {
+      const cells = raw.includes("\t") ? raw.split("\t") : t.replace(/^\|/, "").replace(/\|$/, "").split("|");
+      if (cells.every(c => /^\s*:?-{2,}:?\s*$/.test(c))) return;
+      if (para || list) flush(); (rows = rows || []).push(cells); return;
+    }
+    if ((m = /^(?:[-*\u2022\u25aa\u25e6]|\d{1,2}[.)])\s+(.+)$/.exec(t))) { if (para || rows) flush(); (list = list || []).push(m[1]); return; }
+    if (list && /^\s/.test(raw)) { list[list.length - 1] += " " + t; return; }
+    if (list || rows) flush();
+    if (/^\*\*[^*]+\*\*:?$/.test(t) && !para) { blocks.push({ h: t.replace(/\*\*|:$/g, "").trim() }); return; }
+    // text pasted from a document has a line for each paragraph; typed with # headings, lines run together until a blank one
+    (para = para || []).push(t); if (!hashes) flush();
+  });
+  flush();
+  // pasted with no # at all: a short line on its own with no ending punctuation reads as a heading
+  blocks = blocks.map(b => { const x = b.p != null ? agPlain(b.p).trim() : ""; return !hashes && b.one && x.length <= 60 && /^[A-Z0-9]/.test(x) && !/[.!?:;,]$/.test(x) && !/[:$]/.test(x) ? { h: x } : b; });
+  // the title again at the top, and a Signatures section (the page has its own)
+  if (blocks[0] && blocks[0].h != null && title && blocks[0].h.toLowerCase() === String(title).toLowerCase()) blocks.shift();
+  let both = ""; const si = blocks.findIndex(b => b.h != null && /^signatures?$/i.test(b.h));
+  if (si >= 0) { const f = blocks.slice(si + 1).find(b => b.p != null); if (f && /^by signing/i.test(agPlain(f.p).trim())) both = agPlain(f.p).trim(); blocks = blocks.slice(0, si); }
+  return { blocks: blocks.map(b => { if (b.p != null) return { p: b.p }; return b; }), both };
+}
+// an agreement's blocks as text for the box (the plan wording, or one made before)
+function agText(blocks) {
+  const run = (v) => Array.isArray(v) ? v.map(r => r && r[1] ? "**" + r[0] + "**" : (r && r[0]) || "").join("") : String(v || "");
+  const cell = (v) => v && typeof v === "object" ? (v.b != null ? "**" + v.b + "**" : String(v.t || "") + (v.s ? " // " + v.s : "")) : String(v == null ? "" : v);
+  const row = (r) => "| " + r.map(cell).join(" | ") + " |";
+  return (blocks || []).map(b => b.h != null ? "# " + b.h : b.p != null ? run(b.p) : b.note != null ? run(b.note) : Array.isArray(b.ul) ? b.ul.map(x => "- " + run(x)).join("\n")
+    : b.table ? [b.table.head ? row(b.table.head) : ""].concat((b.table.rows || []).map(row), (b.table.foot || []).map(r => row(r.map(x => x && typeof x === "object" ? x : { b: x })))).filter(Boolean).join("\n") : "").filter(Boolean).join("\n\n") + "\n";
+}
+// how it will look (the page draws it the same way)
+function agPrevHTML(P) {
+  const run = (v) => Array.isArray(v) ? v.map(r => r && r[1] ? `<b>${esc(r[0])}</b>` : esc((r && r[0]) || "")).join("") : esc(v);
+  const cell = (tag, v, n) => `<${tag} style="padding:5px 8px;border-bottom:1px solid var(--line,#dde2ec);text-align:${n ? "right" : "left"};vertical-align:top">${v && typeof v === "object" ? (v.b != null ? `<b>${esc(v.b)}</b>` : esc(v.t || "") + (v.s ? `<br><span class="note">${esc(v.s)}</span>` : "")) : esc(v == null ? "" : v)}</${tag}>`;
+  const tb = (t) => { const n = t.num || [], tr = (r, tag) => `<tr>${r.map((v, i) => cell(tag, v, n.includes(i))).join("")}</tr>`; return `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;margin:4px 0 10px">${t.head ? tr(t.head, "th") : ""}${(t.rows || []).map(r => tr(r, "td")).join("")}</table></div>`; };
+  const body = P.blocks.map(b => b.h != null ? `<h3 style="margin:14px 0 6px">${esc(b.h)}</h3>` : b.p != null ? `<p>${run(b.p)}</p>` : Array.isArray(b.ul) ? `<ul>${b.ul.map(x => `<li>${run(x)}</li>`).join("")}</ul>` : b.table ? tb(b.table) : "").join("");
+  return body + `<p class="note">Then the signatures: ${esc(P.both || "By signing, both sides agree to this service agreement.")}</p>`;
+}
+// what Write my own starts with: the agreement already made here when it's one of his own, else the plan wording
+function agOwnStart(q, from) {
+  const l = leadById(q.leadId), live = agOf(agLive(q) || q), org = !!(l && String(l.company || "").trim());
+  const was = (a) => { try { return JSON.parse(a.doc || ""); } catch (e) { return null; } };
+  if ((!from || from === "this") && live && live.custom) { const d = was(live); if (d) return { who: d.signFor || d.customer || "", org: !!d.signFor, title: d.title || "Service Agreement", from: "this", text: agText(d.blocks) + (d.bothText ? "\n# Signatures\n" + d.bothText + "\n" : "") }; }
+  const f = agStart(q), base = { who: f.name, org, title: "Service Agreement" };
+  if (from && from.startsWith("q:")) { const o = S.quotes.find(x => x.id === from.slice(2)), d = o && agOf(o) && was(o.agree); if (d) return Object.assign(base, { from, title: d.title || base.title, text: agText(d.blocks) + (d.bothText ? "\n# Signatures\n" + d.bothText + "\n" : "") }); }
+  if (from === "blank") return Object.assign(base, { from, text: AG_BLANK });
+  const b = agBuild(JSON.parse(JSON.stringify(q)), f);
+  return Object.assign(base, { from: "plan", text: b.err ? AG_BLANK : agText(b.doc.blocks) });
+}
+// the agreements of his own made before, to start a new one from
+const agOwnList = (q) => S.quotes.filter(x => x.id !== (q && q.id) && agOf(x) && x.agree.custom).sort((a, b) => String(b.agree.at).localeCompare(String(a.agree.at))).slice(0, 20);
+function agOwnDoc(q, o) {
+  const P = agParse(o.text, o.title), biz = AG_BIZ(), nm = o.who;
+  if (!P.blocks.length || P.blocks.every(b => b.h != null)) return { err: "Type or paste the wording first." };
+  const agree = o.org ? `I have read this agreement and I agree to it for ${nm}, and I'm allowed to sign it for ${nm}. I agree to sign it electronically, and my electronic signature counts the same as signing on paper.`
+    : "I have read this agreement and I agree to it. I agree to sign it electronically, and my electronic signature counts the same as signing on paper.";
+  return { doc: Object.assign({ v: 1, custom: true, title: o.title || "Service Agreement", number: String(q.number || ""), issued: today(), customer: nm, first: o.org ? "" : nm.split(/\s+/)[0], biz, blocks: P.blocks,
+    bothText: P.both || "By signing, both sides agree to this service agreement.", agreeText: agree }, o.org ? { signFor: nm } : {}) };
 }
 const agPhone = (q) => { const l = leadById(q.leadId); return (l && !l.phoneBad && leadPhone(l)) || phonesOf((q.billTo || []).join(" ")).find(p => !(l && l.phoneBad && p === leadPhone(l))) || ""; };
 const agQuoPhone = (to, body) => { const from = S.textSender && S.textSender.number; return `openphone://message?number=${encodeURIComponent(e164(to))}${from ? `&from=${encodeURIComponent(from)}` : ""}&text=${encodeURIComponent(body)}`; };
@@ -13406,11 +13508,29 @@ function agBoxHTML() {
       <label class="f full">Message${ph ? ` to ${esc(fmtPhone(ph))}` : ""}<textarea id="ag-body" rows="4">${esc(AG.body)}</textarea></label>
       <div class="row" id="ag-go">${agGoHTML(QD, a)}</div>
       <p class="note">${tiTouch() ? "Text it in Quo opens Quo with this message typed to their number. Tap Send there." : "Text it in Quo opens Quo in a new tab with this message typed to their number. Press Enter there to send it."} Nothing goes out until you send it.</p>
-      ${AG.ask ? `<div class="row"><span class="note">Make a new one? This link stops working.</span><button class="btn sm danger" data-act="ag-new-yes">Make a new one</button><button class="btn sm" data-act="ag-new-no">Keep this one</button></div>` : `<div class="row"><button class="btn sm ghost" data-act="ag-new">Make a new one</button><span class="note">If something on it needs changing: fix the estimate, then make a new one.</span></div>`}</div>`;
+      ${AG.ask ? `<div class="row"><span class="note">Make a new one? This link stops working.</span><button class="btn sm danger" data-act="ag-new-yes">Make a new one</button><button class="btn sm" data-act="ag-new-no">Keep this one</button></div>` : `<div class="row"><button class="btn sm ghost" data-act="ag-new">Make a new one</button><span class="note">${a.custom ? "If something on it needs changing: make a new one and fix the wording." : "If something on it needs changing: fix the estimate, then make a new one."}</span></div>`}</div>`;
   }
-  const f = AG.f || agStart(QD), L = agLines(QD), rules = S.agRules === false ? `<div class="banner warn">${esc(AG_RULES_MSG)}</div>` : "";
+  const rules = S.agRules === false ? `<div class="banner warn">${esc(AG_RULES_MSG)}</div>` : "";
+  const kinds = `<div class="seg" role="group" aria-label="Which agreement"><button data-act="ag-kind" data-k="plan" aria-pressed="${AG.kind !== "own"}">Plan agreement</button><button data-act="ag-kind" data-k="own" aria-pressed="${AG.kind === "own"}">Write my own</button></div>`;
+  const make = `<div class="row"><button class="btn primary" data-act="ag-make">${a ? "Make the new link" : "Make the link"}</button>${a ? `<button class="btn" data-act="ag-new-no">Keep the old one</button>` : ""}</div>`;
+  if (AG.kind === "own") {
+    const o = AG.o || (AG.o = agOwnStart(QD)), mine = agOwnList(QD);
+    return `<div class="panel stack ag-box" id="ag-box">${head}${rules}${kinds}
+    <p class="note">Your own wording, typed or pasted in. It gets its own link and keeps its wording, so it never changes any other agreement or link.</p>
+    <div class="form">
+      <label class="f full">Who signs it (a person, business or association)<input type="text" id="ag-who" value="${esc(o.who)}" autocomplete="off"></label>
+      <label class="check full"><input type="checkbox" id="ag-org"${o.org ? " checked" : ""}> It's a business or an association (the page asks the signer for their title too)</label>
+      <label class="f">Title<input type="text" id="ag-title" value="${esc(o.title)}" autocomplete="off"></label>
+      <label class="f">Start from<select id="ag-from">${o.from === "this" ? `<option value="this" selected>This agreement</option>` : ""}<option value="plan"${o.from === "plan" ? " selected" : ""}>The plan wording for this estimate</option><option value="blank"${o.from === "blank" ? " selected" : ""}>A short blank one</option>${mine.map(x => `<option value="q:${esc(x.id)}"${o.from === "q:" + x.id ? " selected" : ""}>${esc(quoteCust(x) || "Estimate " + x.number)} · ${esc(agWhen(x.agree.at))}</option>`).join("")}</select></label>
+      <label class="f full">Wording<textarea id="ag-text" rows="16" maxlength="60000" spellcheck="true">${esc(o.text)}</textarea></label>
+    </div>
+    <p class="note"># at the start of a line makes a heading. - makes a list. Put | between table cells, one row per line, headings first (a table copied from a document works too). **words** are bold. A Signatures section is left out: the page adds the signature boxes.</p>
+    <details open><summary class="note">How it will look</summary><div id="ag-prev" class="panel" style="max-height:420px;overflow:auto;padding:10px 14px">${agPrevHTML(agParse(o.text, o.title))}</div></details>
+    ${make}</div>`;
+  }
+  const f = AG.f || agStart(QD), L = agLines(QD);
   const sum = L.plus.length ? `Per visit: ${agMoney(L.regular)} regular${L.minus.map(x => `, ${esc(x.s)} ${agMoney(x.amt)}`).join("")}, so ${agMoney(L.plan)} with the plan.${L.disc > 0 ? ` If they cancel before the last visit, they pay back the discount from each visit done (${agMoney(L.disc)} a visit).` : " There's no discount line, so canceling costs them nothing."}` : "Add the services and prices to the estimate first.";
-  return `<div class="panel stack ag-box" id="ag-box">${head}${rules}
+  return `<div class="panel stack ag-box" id="ag-box">${head}${rules}${kinds}
     <p class="note">A link they open to read the agreement and sign it online. It's made from this estimate as you save it: the customer, the services and prices, and a discount line as the plan discount.</p>
     <div class="form">
       <label class="f full">Customer's name<input type="text" id="ag-name" value="${esc(f.name)}" autocomplete="off"></label>
@@ -13420,7 +13540,7 @@ function agBoxHTML() {
       <label class="f full">First visit (leave it blank if it isn't set yet)<input type="date" id="ag-first" value="${esc(f.first)}"></label>
     </div>
     <p class="note" id="ag-sum">${sum}</p>
-    <div class="row"><button class="btn primary" data-act="ag-make">${a ? "Make the new link" : "Make the link"}</button>${a ? `<button class="btn" data-act="ag-new-no">Keep the old one</button>` : ""}</div></div>`;
+    ${make}</div>`;
 }
 function agRefresh() { const b = $("#q-agree"); if (b) b.innerHTML = agBoxHTML(); }
 function agForm() {
@@ -13434,13 +13554,34 @@ function agRulesCheck() {
 }
 EXTRA_ACTS["ag-open"] = () => {
   if (!QD) return; readQuoteHeader();
-  AG = { q: QD, mode: agOf(agLive(QD)) ? "made" : "form", body: "" }; agRulesCheck(); agRefresh();
+  const a0 = agOf(agLive(QD));
+  AG = { q: QD, mode: a0 ? "made" : "form", body: "", kind: a0 && a0.custom ? "own" : "plan" }; agRulesCheck(); agRefresh();
   const b = $("#ag-box"); if (b && b.scrollIntoView) b.scrollIntoView({ block: "nearest" });
 };
 EXTRA_ACTS["ag-close"] = () => { AG = null; agRefresh(); };
 EXTRA_ACTS["ag-new"] = () => { if (!AG) return; AG.ask = true; agRefresh(); };
-EXTRA_ACTS["ag-new-no"] = () => { if (!AG) return; AG.ask = false; AG.mode = "made"; AG.f = null; agRefresh(); };
-EXTRA_ACTS["ag-new-yes"] = () => { if (!AG) return; AG.ask = false; AG.mode = "form"; AG.f = null; agRefresh(); };
+EXTRA_ACTS["ag-new-no"] = () => { if (!AG) return; AG.ask = false; AG.mode = "made"; AG.f = null; AG.o = null; agRefresh(); };
+EXTRA_ACTS["ag-new-yes"] = () => { if (!AG) return; const a0 = agOf(agLive(QD)); AG.ask = false; AG.mode = "form"; AG.f = null; AG.o = null; AG.kind = a0 && a0.custom ? "own" : "plan"; agRefresh(); };
+EXTRA_ACTS["ag-kind"] = (t) => { if (!AG) return; agOwnRead(); AG.kind = t.dataset.k === "own" ? "own" : "plan"; agRefresh(); };
+// what's in the Write my own boxes
+function agOwnRead() {
+  if (!AG || !AG.o || !$("#ag-text")) return AG && AG.o;
+  const g = (id) => ($("#" + id) || {}).value || "";
+  Object.assign(AG.o, { who: g("ag-who").replace(/\s+/g, " ").trim(), org: !!($("#ag-org") || {}).checked, title: g("ag-title").replace(/\s+/g, " ").trim(), text: g("ag-text") });
+  return AG.o;
+}
+let agPrevT = 0;
+document.addEventListener("input", (e) => {
+  if (!AG || AG.kind !== "own" || !e.target || !/^ag-(who|title|text)$/.test(e.target.id || "")) return;
+  agOwnRead(); clearTimeout(agPrevT);
+  agPrevT = setTimeout(() => { const p = $("#ag-prev"); if (p && AG && AG.o) p.innerHTML = agPrevHTML(agParse(AG.o.text, AG.o.title)); }, 250);
+});
+document.addEventListener("change", (e) => {
+  if (!AG || AG.kind !== "own" || !e.target) return;
+  if (e.target.id === "ag-org") agOwnRead();
+  // another starting point: its wording replaces what's in the box (who signs stays as typed)
+  if (e.target.id === "ag-from") { const o = agOwnRead() || {}, n = agOwnStart(QD, e.target.value); AG.o = Object.assign(n, { who: o.who || n.who, org: o.org }); agRefresh(); }
+});
 EXTRA_ACTS["ag-copy"] = async () => {
   const a = AG && agOf(agLive(QD)); if (!a) return; const url = agUrl(a.key);
   try { await navigator.clipboard.writeText(url); toast("Link copied"); }
@@ -13448,9 +13589,15 @@ EXTRA_ACTS["ag-copy"] = async () => {
 };
 EXTRA_ACTS["ag-make"] = async (t) => {
   if (!AG || AG.q !== QD) return;
-  const f = AG.f = agForm();
-  if (f.name.length < 2) { toast("Type the customer's name"); return; }
-  if (f.addr.length < 4) { toast("Type the property address"); return; }
+  const own = AG.kind === "own", o = own ? agOwnRead() : null, f = own ? null : (AG.f = agForm());
+  if (own) {
+    if (!o || o.who.length < 2) { toast("Type who signs it"); return; }
+    if (!o.title) o.title = "Service Agreement";
+    if (agParse(o.text, o.title).blocks.length < 2) { toast("Type or paste the wording first"); return; }
+  } else {
+    if (f.name.length < 2) { toast("Type the customer's name"); return; }
+    if (f.addr.length < 4) { toast("Type the property address"); return; }
+  }
   readQuoteHeader();
   if (isInvoice(QD)) { toast("A service agreement is made from an estimate"); return; }
   const l0 = leadById(QD.leadId); if (l0 && l0.dnc) { toast(`${leadName(l0)} is marked do not contact`); return; }
@@ -13460,20 +13607,20 @@ EXTRA_ACTS["ag-make"] = async (t) => {
     const q = QD;
     if (!(await saveQuote(true)) || q !== QD || !q.id) return;
     if (S.dirty) { toast("The estimate changed while it was saving. Tap Make the link again."); return; }
-    const snap = JSON.parse(JSON.stringify(q)), b = agBuild(snap, f);
+    const snap = JSON.parse(JSON.stringify(q)), b = own ? agOwnDoc(snap, o) : agBuild(snap, f);
     if (b.err) { toast(b.err); return; }
     const key = tiNewKey(), now = new Date().toISOString(), doc = JSON.stringify(b.doc);
-    try { await tiWithin(window.GIC.setDocAck("shared", key, { kind: "agreement", doc, number: String(snap.number || ""), customer: f.name, quoteId: snap.id, leadId: snap.leadId || "", createdAt: now, by: S.myId || "" }), 30000); }
+    try { await tiWithin(window.GIC.setDocAck("shared", key, { kind: "agreement", doc, number: String(snap.number || ""), customer: own ? o.who : f.name, quoteId: snap.id, leadId: snap.leadId || "", createdAt: now, by: S.myId || "" }), 30000); }
     catch (e) { if (/revoked|permission/.test(String(e && e.code))) { S.agRules = false; toast(AG_RULES_MSG, 7000); agRefresh(); } else toast("Couldn't make the link. Check your connection and try again.", 6000); return; }
     S.agRules = true;
-    const old = agOf(agLive(snap)), agree = { key, at: now, by: S.myId || "", every: f.every, visits: f.visits, first: f.first, doc, signedAt: "", signedName: "", sig: "", ua: "" };
+    const old = agOf(agLive(snap)), agree = Object.assign({ key, at: now, by: S.myId || "" }, own ? { custom: true, every: 0, visits: 0, first: "" } : { every: f.every, visits: f.visits, first: f.first }, { doc, signedAt: "", signedName: "", sig: "", ua: "" });
     await saveDoc("quotes", snap.id, { agree, updatedAt: now }, true);
     if (QD && QD.id === snap.id) { QD.agree = agree; syncQuoteChrome(); }
     // the old link stops working (one that's signed stays: the rules keep it)
     if (old && old.key !== key && !old.signedAt) delDoc("shared", old.key).catch(() => {});
     const l = leadById(snap.leadId);
     if (l) await saveDoc("leads", l.id, { activity: activity(l, "quote", `Service agreement made for estimate ${snap.number}${old && !old.signedAt ? " (the old link stopped working)" : ""}`), updatedAt: now }, true).catch(() => {});
-    if (AG && AG.q === q) { AG.mode = "made"; AG.f = null; AG.body = agBody(snap, agUrl(key)); agRefresh(); }
+    if (AG && AG.q === q) { AG.mode = "made"; AG.f = null; AG.o = null; AG.body = agBody(Object.assign({}, snap, { agree }), agUrl(key)); agRefresh(); }
     toast("Link made. Copy it, or text it in Quo.", 5000);
     agWatch();
   } finally { t.disabled = false; }
