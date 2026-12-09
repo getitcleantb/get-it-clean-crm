@@ -8326,7 +8326,7 @@ function ibGo(id, leadId) {
 // with "Reply STOP to opt out." Blasts only send 8 AM to 8 PM Eastern (Florida's limits), and none in vacation mode.
 const TX_ON = () => STANDALONE && !!window.GIC;
 // 3: appointment reminders and re-clean texts (autotext.js). Texting works with 2; only the automatic texts need 3.
-const TEXT_SENDER_VERSION = 34, TEXT_SENDER_MIN = 2;
+const TEXT_SENDER_VERSION = 35, TEXT_SENDER_MIN = 2;
 const TX_STOP_LINE = "Reply STOP to opt out.";
 const TX_MAX = 1500; // characters in one text (Quo takes 1,600)
 S.texts = []; S.textBlasts = []; S.textRuns = {}; S.textSender = null; S.textOut = {}; S.textKey = null; S.textRulesOk = null;
@@ -10039,12 +10039,31 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     if (v.address && !v.city) { const seg = v.address.split(",").map(s => s.trim()).filter(Boolean); if (seg.length > 1 && !/\d/.test(seg[1])) v.city = seg[1]; }
     return v;
   }
-  // another lead with this phone or email (a customer already in the CRM, or the same person on a second form)
-  function fbDup(selfId, phone, email) {
-    const d = digits(phone).slice(-10), pick = (list) => list.filter(l => l.id !== selfId)[0] || null;
-    let hit = d.length === 10 && phone ? pick(F.query("leads", [["phone", "IN", phoneForms(d)]], 5, ["name", "company"])) : null;
-    if (!hit && email) hit = pick(F.query("leads", [["email", "EQUAL", email]], 5, ["name", "company"]));
+  // the other leads with this phone or email (a customer already in the CRM, or the same person on an earlier form)
+  function fbDups(selfId, phone, email, fields) {
+    const d = digits(phone).slice(-10), mask = fields || ["name", "company"], pick = (list) => list.filter(l => l.id !== selfId);
+    let hit = d.length === 10 && phone ? pick(F.query("leads", [["phone", "IN", phoneForms(d)]], 5, mask)) : [];
+    if (!hit.length && email) hit = pick(F.query("leads", [["email", "EQUAL", email]], 5, mask));
     return hit;
+  }
+  const fbDup = (selfId, phone, email) => fbDups(selfId, phone, email)[0] || null;
+  // A new form from someone whose earlier form is already a lead here (version 35; elias 12/9: "if someone fills out a
+  // second lead form after they already replied to the first one, I want them to get another text and continue getting
+  // messages until they buy or don't"): the texts start over on the new lead, and the earlier lead's stop. Not when an
+  // earlier lead is past the early stages, has an estimate or job, or is marked do not contact or wrong number, and not
+  // for a second form within a day of the first (the same request). "" when they start over, or why not.
+  const FB_AGAIN = ["new", "meta", "contacted", "working", "followup", "lost"], FB_DUPF = ["name", "company", "fb", "stage", "dnc", "phoneBad", "createdAt"];
+  const fbAs = (o) => o.name || o.company ? " as " + String(o.name || o.company) : "";
+  function fbAgainNo(olds, at) {
+    const t = Date.parse(at) || 0;
+    for (const o of olds) {
+      const s = String(o.stage || "new");
+      if (o.dnc || o.phoneBad) return "already in your CRM" + fbAs(o) + ", marked " + (o.dnc ? "do not contact" : "wrong number");
+      if (FB_AGAIN.indexOf(s) < 0) return "already in your CRM" + fbAs(o) + " (" + (FB_STAGE[s] || s) + ")";
+      if (Math.abs(t - (Date.parse(o.fb.at || o.createdAt || "") || 0)) < DAY) return "they filled out a form less than a day before" + fbAs(o) + ", so it's the same request";
+    }
+    if (F.query("jobs", [["leadId", "IN", olds.map(o => o.id)]], 30, ["status"]).some(j => j.status !== "canceled")) return "already in your CRM" + fbAs(olds[0]) + ", with an estimate or job booked";
+    return "";
   }
   const fbEnv = () => { let m = null, s, tb = null, inn = null; return { main: () => m || (m = F.get("settings/main") || {}), sw: () => s !== undefined ? s : (s = F.get("settings/blast-fbdrip") || null), tb: () => tb || (tb = F.get("settings/blast-textblock") || {}), inn: () => inn || (inn = (F.get("private/fbin") || {}).ids || {}) }; };
   // one entry → a lead in New Meta leads (version 25; New before that). true when it's new here, false when it was
@@ -10057,18 +10076,21 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     const d10 = e ? e.slice(2) : "", phone = e ? "(" + d10.slice(0, 3) + ") " + d10.slice(3, 6) + "-" + d10.slice(6) : String(v.phone || "");
     const sw = env.sw(), ad = AP.FB.ad(sw && Array.isArray(sw.ads) ? sw.ads : AP.FB.ADS, x.ad_name), kind = String(v.kind || "").toLowerCase();
     const type = /rental|manage|tenant/.test(kind) ? "Property manager" : /hoa|condo/.test(kind) && !/business/.test(kind) ? "HOA / Condo" : /business|commercial|hoa|store|office/.test(kind) ? "Commercial" : "Residential";
-    const dup = fbDup(id, e, v.email), fresh = now.getTime() - Date.parse(at) < 13 * 3600000, on = !!(sw && sw.kind === "fbdrip" && sw.on === true);
+    const olds = fbDups(id, e, v.email, FB_DUPF), dup = olds[0] || null, fresh = now.getTime() - Date.parse(at) < 13 * 3600000, on = !!(sw && sw.kind === "fbdrip" && sw.on === true);
+    // every earlier lead with their number came from a form (Facebook or Angi): they start over here, unless fbAgainNo says not
+    const again = !!(dup && e && olds.every(o => o.fb)), no = again ? fbAgainNo(olds, at) : "";
     // the number is on a contact however it's written there (the CRM keeps that list, and its do not contact numbers)
     const tb = e && !dup ? env.tb() : {}, known = !!(e && !dup && ((tb.crm || {})[pkey(e)] || (tb.nums || {})[pkey(e)]));
     // the follow-up texts start only for a lead that's new to the CRM, has a number, and came in while they're on
-    const why = dup ? "already in your CRM" + (dup.name || dup.company ? " as " + String(dup.name || dup.company) : "") : known ? "this number is already on a contact in your CRM" : !e ? "no phone number that can get texts" : x.noTime ? "the sheet doesn't say when this lead came in" : !on ? "the follow-up texts were off when this lead came in" : !fresh ? "it came in too long before the CRM saw it" : "";
+    const why = dup && !again ? "already in your CRM" + fbAs(dup) : no ? no : known ? "this number is already on a contact in your CRM" : !e ? "no phone number that can get texts" : x.noTime ? "the sheet doesn't say when this lead came in" : !on ? "the follow-up texts were off when this lead came in" : !fresh ? "it came in too long before the CRM saw it" : "";
     const where = [x.campaign_name, x.adset_name].filter(Boolean).join(" / ");
     // Text 1 waits so the owner can call first: so many minutes after the form (10 unless changed), and never sooner
     // than 5 minutes after the lead shows up in the CRM (the minute is rounded up, never down)
     const first1 = () => { const w = AP.FB.wait(sw); return wall(new Date(Math.max((Date.parse(at) || now.getTime()) + w * 60000, now.getTime() + Math.min(5, w) * 60000) + (w ? 59000 : 0))); };
-    const notes = [v.picks.length ? "Wants: " + v.picks.join(", ") : "", v.kind ? "Property: " + v.kind : "", v.timing ? "When: " + v.timing : ""].concat(v.extra, [x.ad_name ? "Ad: " + x.ad_name + (where ? " (" + where + ")" : "") : x.is_organic ? "Not from an ad (the form was shared or opened from the Page)" : "", f.name ? "Form: " + f.name : "", dup ? "Already in your CRM" + (dup.name || dup.company ? " as " + String(dup.name || dup.company) : "") + ", so no automatic texts went to them." : known ? "This number is already on a contact in your CRM, so no automatic texts went to them." : ""]).filter(Boolean).join("\n");
+    const notes = [v.picks.length ? "Wants: " + v.picks.join(", ") : "", v.kind ? "Property: " + v.kind : "", v.timing ? "When: " + v.timing : ""].concat(v.extra, [x.ad_name ? "Ad: " + x.ad_name + (where ? " (" + where + ")" : "") : x.is_organic ? "Not from an ad (the form was shared or opened from the Page)" : "", f.name ? "Form: " + f.name : "", again && !no ? "They filled out a form before" + fbAs(dup) + "." + (why ? "" : " The follow-up texts start over on this new lead.") : dup ? "Already in your CRM" + (dup.name || dup.company ? " as " + String(dup.name || dup.company) : "") + ", so no automatic texts went to them." : known ? "This number is already on a contact in your CRM, so no automatic texts went to them." : ""]).filter(Boolean).join("\n");
     const cut = fbCut;
     const fb = { id: String(x.id), form: String(f.id), formName: cut(f.name, 60), ad: cut(x.ad_name, 200), adset: cut(x.adset_name, 200), campaign: cut(x.campaign_name, 200), platform: /^ig|insta/i.test(String(x.platform || "")) ? "ig" : "fb", at: at, picks: v.picks.slice(0, 12).map(p => cut(p, 80)), timing: cut(v.timing, 120), service: AP.FB.service(v.picks, ad && ad.service), n: 0, next: why ? "" : first1(), stop: why, dup: dup ? dup.id : "" };
+    if (again && !why) fb.prev = olds.map(o => o.id);
     const doc = { name: cut(v.name, 120), company: cut(v.company, 120), phone: cut(phone, 40), email: cut(v.email, 200), address: cut([v.address, v.address && v.state && v.address.indexOf(v.state) < 0 ? v.state : "", v.address && v.zip && v.address.indexOf(v.zip) < 0 ? v.zip : ""].filter(Boolean).join(", "), 300), city: cut(v.city, 80), type: type, source: FB_SRC, stage: "meta", stageSince: day, metaAt: now.toISOString(), services: AP.FB.services(v.picks, env.main().priceBook), value: 0, nextFollowUp: "", dnc: false, list: "leads", notes: cut(notes, 3000), createdAt: at, updatedAt: now.toISOString(), activity: [{ at: now.toISOString(), type: "created", text: "New Facebook lead" + (x.ad_name ? " from the ad " + cut(x.ad_name, 200) : "") }], fb: fb };
     const mark = () => {
       const m = env.inn(); m[key] = Date.parse(at) || now.getTime();
@@ -10081,9 +10103,19 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     };
     if (!F.create("leads/" + id, doc)) { mark(); return false; }
     mark();
+    // the earlier lead's texts stop (they go on here now), and its history says so
+    if (fb.prev) olds.forEach(o => {
+      try {
+        const cur = F.get("leads/" + o.id); if (!cur) return;
+        const of = cur.fb || {}, run = !!(of.next && !of.stop && !of.done), keys = ["activity", "updatedAt"];
+        const p = { activity: [{ at: now.toISOString(), type: "note", text: "Filled out another form" + (f.name ? " (" + cut(f.name, 60) + ")" : "") + ". It came in as a new lead, and the follow-up texts start over there." }].concat((cur.activity || []).slice(0, 199)), updatedAt: now.toISOString() };
+        if (run) { p.fb = { next: "", stop: "they filled out a new form, so the texts start over on their new lead", stopAt: now.toISOString() }; keys.push("fb.next", "fb.stop", "fb.stopAt"); }
+        F.patch("leads/" + o.id, p, keys);
+      } catch (err) { console.error("Facebook leads, the earlier lead " + o.id + ": " + err); }
+    });
     if (fb.next) CACHE.remove("fbnx");
     // a notification for one that just came in (not for older ones brought in when the key is first pasted)
-    if (now.getTime() - Date.parse(at) < DAY) fbPush(st, "New Facebook lead", [doc.name || phone || "Someone", fb.picks.slice(0, 3).join(", "), doc.city, dup || known ? "already in your CRM" : ""].filter(Boolean).join(" · "), leadLink(id));
+    if (now.getTime() - Date.parse(at) < DAY) fbPush(st, "New Facebook lead", [doc.name || phone || "Someone", fb.picks.slice(0, 3).join(", "), doc.city, fb.prev ? "filled out a form before" : dup || known ? "already in your CRM" : ""].filter(Boolean).join(" · "), leadLink(id));
     return true;
   }
   // ---- Facebook leads from a Google Sheet ----
@@ -10573,9 +10605,12 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     const set = (o) => F.patch("leads/" + l0.id, { fb: o }, Object.keys(o).map(x => "fb." + x));
     const stop = (why) => { if (why !== "lead removed") set({ next: "", stop: why, stopAt: now.toISOString() }); return ""; };
     if (!same && k > N) { set({ next: "", done: true }); return ""; }
-    const chk = blockedWhy({ k: "", phone: "", leadId: l0.id, lookup: true }, ctx);
+    // a second form's lead (version 35) also stops for what's on their earlier lead: do not contact, an estimate or a sale
+    const prev = [].concat(fb.prev || []).filter(Boolean).slice(0, 5);
+    const chk = blockedWhy({ k: "", phone: "", leadId: l0.id, lookup: true, leads: prev }, ctx);
     if (typeof chk === "string") return stop(chk);
     const l = chk.lead, phone = chk.phone, stage = String(l.stage || "new");
+    for (const id of prev) { const o = F.get("leads/" + id), s = String((o && o.stage) || "new"); if (o && FB_AGAIN.indexOf(s) < 0) return stop("their earlier lead moved to " + (FB_STAGE[s] || s)); }
     if (l.fbOff === true) return stop("you turned them off for this lead");
     if (stage !== "new" && stage !== "meta" && stage !== "contacted") return stop(stage === "lost" ? "marked Lost" : "moved to " + (FB_STAGE[stage] || stage));
     // a call result that says the owner spoke with them (anything but No answer or Left voicemail): he takes it from there
@@ -10583,7 +10618,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     if (cr && !AP.FB.noReach(cr)) return stop("you logged the call result \u201c" + fbCut(cr, 40) + "\u201d");
     // they texted back since the form (anything at all): Elias takes it from there
     if (F.query("texts", [["phone", "EQUAL", phone]], 300).some(t => t.dir === "in" && String(t.at || "") > String(fb.at || ""))) return stop("they texted back");
-    if (F.query("jobs", [["leadId", "EQUAL", l.id]], 30, ["status", "kind"]).some(j => j.status !== "canceled")) return stop("an estimate or job is booked");
+    if (F.query("jobs", prev.length ? [["leadId", "IN", [l.id].concat(prev)]] : [["leadId", "EQUAL", l.id]], 30, ["status", "kind"]).some(j => j.status !== "canceled")) return stop("an estimate or job is booked");
     if (k === 1 && now.getTime() - (Date.parse(fb.at || "") || 0) > 13 * 3600000) return stop("the first text couldn't go out in time");
     const tpl = same ? AP.FB.sameText(sw) : texts[k - 1], ad = AP.FB.ad(Array.isArray(sw.ads) ? sw.ads : AP.FB.ADS, fb.ad), offer = String((ad && ad.offer) || "").trim();
     // a blank text, or one about an offer when the ad has none, is passed over
