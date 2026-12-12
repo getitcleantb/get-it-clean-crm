@@ -8326,7 +8326,7 @@ function ibGo(id, leadId) {
 // with "Reply STOP to opt out." Blasts only send 8 AM to 8 PM Eastern (Florida's limits), and none in vacation mode.
 const TX_ON = () => STANDALONE && !!window.GIC;
 // 3: appointment reminders and re-clean texts (autotext.js). Texting works with 2; only the automatic texts need 3.
-const TEXT_SENDER_VERSION = 35, TEXT_SENDER_MIN = 2;
+const TEXT_SENDER_VERSION = 36, TEXT_SENDER_MIN = 2;
 const TX_STOP_LINE = "Reply STOP to opt out.";
 const TX_MAX = 1500; // characters in one text (Quo takes 1,600)
 S.texts = []; S.textBlasts = []; S.textRuns = {}; S.textSender = null; S.textOut = {}; S.textKey = null; S.textRulesOk = null;
@@ -10051,11 +10051,13 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
   // second lead form after they already replied to the first one, I want them to get another text and continue getting
   // messages until they buy or don't"): the texts start over on the new lead, and the earlier lead's stop. Not when an
   // earlier lead is past the early stages, has an estimate or job, or is marked do not contact or wrong number, and not
-  // for a second form within a day of the first (the same request). "" when they start over, or why not.
+  // for a second form within a day of the first (the same request). Never once they've texted back since their first form
+  // (version 36; elias 12/11: "When a Facebook lead responds, make sure that they don't get another message"). "" when they
+  // start over, or why not.
   const FB_AGAIN = ["new", "meta", "contacted", "working", "followup", "lost"], FB_DUPF = ["name", "company", "fb", "stage", "dnc", "phoneBad", "createdAt"];
   const fbAs = (o) => o.name || o.company ? " as " + String(o.name || o.company) : "";
-  function fbAgainNo(olds, at) {
-    const t = Date.parse(at) || 0;
+  function fbAgainNo(olds, at, phone) {
+    const t = Date.parse(at) || 0, first = olds.map(o => String(o.fb.at || o.createdAt || "")).filter(Boolean).sort()[0] || "";
     for (const o of olds) {
       const s = String(o.stage || "new");
       if (o.dnc || o.phoneBad) return "already in your CRM" + fbAs(o) + ", marked " + (o.dnc ? "do not contact" : "wrong number");
@@ -10063,6 +10065,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
       if (Math.abs(t - (Date.parse(o.fb.at || o.createdAt || "") || 0)) < DAY) return "they filled out a form less than a day before" + fbAs(o) + ", so it's the same request";
     }
     if (F.query("jobs", [["leadId", "IN", olds.map(o => o.id)]], 30, ["status"]).some(j => j.status !== "canceled")) return "already in your CRM" + fbAs(olds[0]) + ", with an estimate or job booked";
+    if (phone && F.query("texts", [["phone", "EQUAL", phone]], 300).some(t => t.dir === "in" && String(t.at || "") > first)) return "they texted back after their earlier form";
     return "";
   }
   const fbEnv = () => { let m = null, s, tb = null, inn = null; return { main: () => m || (m = F.get("settings/main") || {}), sw: () => s !== undefined ? s : (s = F.get("settings/blast-fbdrip") || null), tb: () => tb || (tb = F.get("settings/blast-textblock") || {}), inn: () => inn || (inn = (F.get("private/fbin") || {}).ids || {}) }; };
@@ -10078,7 +10081,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     const type = /rental|manage|tenant/.test(kind) ? "Property manager" : /hoa|condo/.test(kind) && !/business/.test(kind) ? "HOA / Condo" : /business|commercial|hoa|store|office/.test(kind) ? "Commercial" : "Residential";
     const olds = fbDups(id, e, v.email, FB_DUPF), dup = olds[0] || null, fresh = now.getTime() - Date.parse(at) < 13 * 3600000, on = !!(sw && sw.kind === "fbdrip" && sw.on === true);
     // every earlier lead with their number came from a form (Facebook or Angi): they start over here, unless fbAgainNo says not
-    const again = !!(dup && e && olds.every(o => o.fb)), no = again ? fbAgainNo(olds, at) : "";
+    const again = !!(dup && e && olds.every(o => o.fb)), no = again ? fbAgainNo(olds, at, e) : "";
     // the number is on a contact however it's written there (the CRM keeps that list, and its do not contact numbers)
     const tb = e && !dup ? env.tb() : {}, known = !!(e && !dup && ((tb.crm || {})[pkey(e)] || (tb.nums || {})[pkey(e)]));
     // the follow-up texts start only for a lead that's new to the CRM, has a number, and came in while they're on
@@ -10610,14 +10613,16 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     const chk = blockedWhy({ k: "", phone: "", leadId: l0.id, lookup: true, leads: prev }, ctx);
     if (typeof chk === "string") return stop(chk);
     const l = chk.lead, phone = chk.phone, stage = String(l.stage || "new");
-    for (const id of prev) { const o = F.get("leads/" + id), s = String((o && o.stage) || "new"); if (o && FB_AGAIN.indexOf(s) < 0) return stop("their earlier lead moved to " + (FB_STAGE[s] || s)); }
+    // and any text back since their first form stops it (version 36), not only one since this form
+    let since = String(fb.at || "");
+    for (const id of prev) { const o = F.get("leads/" + id), s = String((o && o.stage) || "new"), a = String((o && o.fb && o.fb.at) || ""); if (o && FB_AGAIN.indexOf(s) < 0) return stop("their earlier lead moved to " + (FB_STAGE[s] || s)); if (a && a < since) since = a; }
     if (l.fbOff === true) return stop("you turned them off for this lead");
     if (stage !== "new" && stage !== "meta" && stage !== "contacted") return stop(stage === "lost" ? "marked Lost" : "moved to " + (FB_STAGE[stage] || stage));
     // a call result that says the owner spoke with them (anything but No answer or Left voicemail): he takes it from there
     const cr = String(l.lastDisposition || "").trim();
     if (cr && !AP.FB.noReach(cr)) return stop("you logged the call result \u201c" + fbCut(cr, 40) + "\u201d");
     // they texted back since the form (anything at all): Elias takes it from there
-    if (F.query("texts", [["phone", "EQUAL", phone]], 300).some(t => t.dir === "in" && String(t.at || "") > String(fb.at || ""))) return stop("they texted back");
+    if (F.query("texts", [["phone", "EQUAL", phone]], 300).some(t => t.dir === "in" && String(t.at || "") > since)) return stop("they texted back");
     if (F.query("jobs", prev.length ? [["leadId", "IN", [l.id].concat(prev)]] : [["leadId", "EQUAL", l.id]], 30, ["status", "kind"]).some(j => j.status !== "canceled")) return stop("an estimate or job is booked");
     if (k === 1 && now.getTime() - (Date.parse(fb.at || "") || 0) > 13 * 3600000) return stop("the first text couldn't go out in time");
     const tpl = same ? AP.FB.sameText(sw) : texts[k - 1], ad = AP.FB.ad(Array.isArray(sw.ads) ? sw.ads : AP.FB.ADS, fb.ad), offer = String((ad && ad.offer) || "").trim();
