@@ -2756,9 +2756,16 @@ async function logDispo(k, when) {
   const l = leadById(openLeadId); if (!l) return; const d = DISPOSITIONS.find(x => x.k === k); if (!d) return;
   if (d.askDate && !when) { fuAskOpen("call", l.id); return; }
   const { upd, prev } = dispoChange(l, d, k, "call", when);
+  // a Facebook lead who didn't pick up gets a text right after, when that's turned on (meta.js, elias 2026-12-14)
+  const mc = typeof fbMissedPlan === "function" ? fbMissedPlan(l, k) : null;
+  if (mc && (mc.body || mc.next)) { upd.fbMissedAt = upd.updatedAt; prev.fbMissedAt = l.fbMissedAt || ""; }
+  // (a merge: only fb.next changes)
+  if (mc && mc.next) { upd.fb = { next: mc.next }; prev.fb = { next: (l.fb && l.fb.next) || "" }; }
   await saveDoc("leads", l.id, upd, true);
-  S.lastDispo = { leadId: l.id, prev, actAt: upd.activity[0].at, stamp: upd.updatedAt, opensForm: k === "Wants quote" || k === "Estimate booked" || k === "Booked" };
-  S.dispoMsg = { leadId: l.id, text: `Logged “${k}”.` + (upd.nextFollowUp ? ` Next follow-up ${fmtD(upd.nextFollowUp, { weekday: "short", month: "short", day: "numeric" })}.` : "") + (upd.stage && upd.stage !== l.stage ? ` Now ${STAGE_LABEL[upd.stage]}.` : "") + (upd.list === "leads" && isOutreach(l) ? " Moved to Leads." : "") };
+  let tid = null; if (mc && mc.body) { try { tid = await txQueue(mc.phone, mc.body, { lead: l }); } catch (e) {} }
+  S.lastDispo = { leadId: l.id, prev, actAt: upd.activity[0].at, stamp: upd.updatedAt, opensForm: k === "Wants quote" || k === "Estimate booked" || k === "Booked", textId: tid };
+  const mcMsg = !mc ? "" : mc.body ? (tid ? " Texted them that you just tried calling." : " The missed-call text couldn't go out.") : mc.next ? " Their Text 1 goes out in the next few minutes instead of waiting." : mc.why;
+  S.dispoMsg = { leadId: l.id, text: `Logged “${k}”.` + (upd.nextFollowUp ? ` Next follow-up ${fmtD(upd.nextFollowUp, { weekday: "short", month: "short", day: "numeric" })}.` : "") + (upd.stage && upd.stage !== l.stage ? ` Now ${STAGE_LABEL[upd.stage]}.` : "") + (upd.list === "leads" && isOutreach(l) ? " Moved to Leads." : "") + mcMsg };
   refreshLeadModal();
   if (k === "Wants quote" || k === "Estimate booked" || k === "Booked") scheduleForm(leadById(l.id) || l, k === "Booked" ? "job" : "visit");
 }
@@ -2766,7 +2773,10 @@ async function undoDispo() {
   const u = S.lastDispo; if (!u) return; const l = leadById(u.leadId); if (!l) return;
   if (l.updatedAt !== u.stamp) { S.lastDispo = null; toast("Can't undo that call now. The lead was changed after it was logged."); refreshLeadModal(); return; }
   await saveDoc("leads", l.id, Object.assign({}, u.prev, { activity: (l.activity || []).filter(a => a.at !== u.actAt), updatedAt: new Date().toISOString() }), true);
-  S.lastDispo = null; S.dispoMsg = null; if (u.opensForm) clearExtra(); toast("Undone"); refreshLeadModal(); // a form opened before the call stays
+  // the missed-call text it queued is called back too, while it's still waiting (the rules only allow that)
+  let msg = "Undone";
+  if (u.textId) { try { await S.db.collection("texts").doc(u.textId).update({ status: "cancelled" }); msg = "Undone, and the text won't be sent"; } catch (e) { msg = "Undone. The text to them had already gone out."; } }
+  S.lastDispo = null; S.dispoMsg = null; if (u.opensForm) clearExtra(); toast(msg, u.textId ? 5000 : undefined); refreshLeadModal(); // a form opened before the call stays
 }
 async function saveLead() {
   const l = leadById(openLeadId); if (!l) return; const all = readLeadForm(), d = {};
@@ -13122,6 +13132,43 @@ const fbDayList = () => AP.FB.days({ texts: fbTexts(), days: S.fbDrip && S.fbDri
 const fbWaitMin = () => AP.FB.wait(S.fbDrip);
 // the same-day text (version 25): its wording ("" = none) and how many hours after the lead it goes
 const fbSameText = () => AP.FB.sameText(S.fbDrip), fbSameHrs = () => AP.FB.sameHrs(S.fbDrip);
+// A text right after a call they didn't pick up (elias, 2026-12-14: "when I call the lead and they don't answer, I want
+// to make it so they get a message right after"). Logging No answer or Left voicemail on a Facebook / Instagram lead
+// queues it from this page (the texting script sends it within a minute, so no new script code). Its own switch,
+// blast-fbdrip.missedOn, off until he turns it on; its wording in .missed ("" = none).
+const FB_MISSED = "Hi {first}, this is Elias with Get It Clean Tampa Bay. I just tried calling about your {service} request. Text me back here whenever works for you.";
+const fbMissedOn = () => !!(S.fbDrip && S.fbDrip.missedOn === true);
+const fbMissedText = () => S.fbDrip && typeof S.fbDrip.missed === "string" ? S.fbDrip.missed : FB_MISSED;
+// what logging call result k on lead l does about it: null (nothing: off, not a Facebook lead, they were reached),
+// { body, phone } to text them, { next } to send their Text 1 now instead (it hadn't gone yet, so they don't get two
+// hellos), or { why } when none goes
+function fbMissedPlan(l, k) {
+  if (!FB_ON() || !fbMissedOn() || !l || !l.fb || fbIsAngi(l) || !AP.FB.noReach(k)) return null;
+  const fb = l.fb, now = wallNow(), m = AP.mins(now), phone = e164(leadPhone(l)), tpl = fbMissedText(), no = (why) => ({ why: ` No text went to them: ${why}.` });
+  if (!tpl.trim()) return null;
+  if (l.dnc) return no("they're marked do not contact");
+  if (!phone || l.phoneBad) return no("the lead has no good phone number");
+  if (txBlocked(phone)) return no("texts to this number are off");
+  if (!txCanSend()) return no("texting isn't working right now");
+  if (vacIsOn()) return no("vacation mode is on");
+  if (m < 8 * 60 || m >= FB_MISSED_LATE) return no("it only goes between 8 AM and 10 PM");
+  // anyone who has ever texted back gets nothing more by itself (elias, 2026-12-11)
+  if (/texted back/.test(String(fb.stop || "")) || S.texts.some(t => t.dir === "in" && e164(t.phone) === phone)) return no("they've texted you before");
+  if (l.fbMissedAt && wallOf(l.fbMissedAt).slice(0, 10) === now.slice(0, 10)) return no("they already got one today");
+  if (fbDripOn() && fb.next && !fb.stop && !fb.done && !l.fbOff && !(+fb.n) && fb.sd !== "due") return fb.next > now ? { next: now } : { why: " Their Text 1 goes out in the next few minutes." };
+  const ad = AP.FB.ad(fbAds(), fb.ad), offer = String((ad && ad.offer) || "").trim(), f = AP.first(l);
+  if (/\{offer\}/.test(tpl) && !offer) return no("its wording has {offer} and their ad has no offer");
+  const first = /^(?:(?:Mr|Mrs|Ms|Miss|Dr)\. )?[A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019\-]{0,19}$/.test(f) ? f : "";
+  const body = AP.FB.text(tpl, { first, h: Math.floor(m / 60), source: fb.platform === "ig" ? "Instagram" : "Facebook", service: fb.service || AP.FB.service(fb.picks, ad && ad.service), offer, times: "" });
+  if (AP.leftover(body)) return no("its wording has " + AP.leftover(body) + " in it, which can't be filled in");
+  return { body, phone };
+}
+const FB_MISSED_LATE = 22 * 60;
+function fbMcSwHTML() {
+  const on = fbMissedOn(), num = (S.textSender || {}).number, ready = txState() !== "none" || on;
+  return `<div class="row spread auto-sw"><span><b>Text them right after a missed call</b> <span class="pill ${on ? "s-scheduled" : "s-lost"}">${on ? "On" : "Off"}</span><br><span class="note">${on ? "Logging No answer or Left voicemail on a Facebook lead texts them this right away." : "Off: logging No answer or Left voicemail doesn't text them."}</span></span><button class="switch" role="switch" data-act="fb-mc-sw" aria-checked="${on}" aria-label="Text them right after a missed call"${ready ? "" : " disabled"}><span class="knob" aria-hidden="true"></span></button></div>
+    ${S.fbMcAsk && !on ? `<div class="banner warn stack"><span>Turn on the missed-call text? From now on, when you log No answer or Left voicemail on a Facebook or Instagram lead, they get the text below right away from ${num ? esc(fmtPhone(num)) : "your business number"}.</span><div class="row"><button class="btn sm primary" data-act="fb-mc-yes">Turn on</button><button class="btn sm ghost" data-act="fb-mc-no">Cancel</button></div></div>` : ""}`;
+}
 const fbFormWait = () => { const el = document.querySelector("#fb-form [data-fbw]"), n = el ? Math.round(Number(el.value)) : NaN; return el && String(el.value).trim() !== "" && n >= 0 && n <= 120 ? n : fbWaitMin(); };
 const fbWaitWords = (w) => w ? `${w === 1 ? "a minute" : w + " minutes"} after they fill in the form${w > 5 ? ", and never sooner than 5 minutes after the lead shows up here" : ""}` : "within a couple of minutes";
 const FB_WORDS = ["{greeting}", "{first}", "{source}", "{service}", "{offer}", "{times}"];
@@ -13167,6 +13214,7 @@ function fbTopRefresh() {
   if (top && was && was.dataset.has !== fbHasSig()) { render(); return; }
   if (top) top.innerHTML = fbTopHTML();
   if (sw) sw.innerHTML = fbSwitchHTML();
+  const mc = $("#fb-mc-sw"); if (mc) mc.innerHTML = fbMcSwHTML();
 }
 // what's typed in the form: { texts, days, ads } or { bad: why }
 function fbReadForm() {
@@ -13177,6 +13225,9 @@ function fbReadForm() {
   const hEl = document.querySelector("#fb-form [data-fbsh]"), hRaw = hEl ? String(hEl.value).trim() : String(fbSameHrs()), sameHrs = Math.round(Number(hRaw));
   if (hRaw === "" || !(sameHrs >= 1 && sameHrs <= 8)) return { bad: "The same-day text needs between 1 and 8 hours after the lead comes in." };
   if (same.length > 1000) return { bad: "The same-day text is too long. Keep it under 1,000 characters." };
+  const mEl = document.querySelector("#fb-form [data-fbm]"), missed = mEl ? mEl.value.replace(/\s+$/, "") : fbMissedText();
+  if (missed.length > 1000) return { bad: "The missed-call text is too long. Keep it under 1,000 characters." };
+  { const left = AP.leftover(AP.FB.text(missed, fbSample)); if (left) return { bad: `The missed-call text has ${left} in it, which can't be filled in. Use ${FB_WORDS.join(", ")}.` }; }
   { const left = AP.leftover(AP.FB.text(same, fbSample)); if (left) return { bad: `The same-day text has ${left} in it, which can't be filled in. Use ${FB_WORDS.join(", ")}.` }; }
   const days = [0].concat([...document.querySelectorAll("#fb-form [data-fbd]")].map(el => Math.round(Number(el.value))));
   const ads = [...document.querySelectorAll("#fb-form [data-fba]")].map(row => ({ match: $("[data-k='match']", row).value.trim(), service: $("[data-k='service']", row).value.trim(), offer: $("[data-k='offer']", row).value.trim() })).filter(a => a.match);
@@ -13186,7 +13237,7 @@ function fbReadForm() {
     const left = AP.leftover(AP.FB.text(texts[i], fbSample)); if (left) return { bad: `Text ${i + 1} has ${left} in it, which can't be filled in. Use ${FB_WORDS.join(", ")}.` };
   }
   for (let i = 1; i < days.length; i++) { if (!(days[i] >= 1 && days[i] <= 365)) return { bad: `Text ${i + 1} needs a day between 1 and 365.` }; if (days[i] <= days[i - 1]) return { bad: `Text ${i + 1} has to go on a later day than Text ${i}.` }; }
-  return { texts, days: days.slice(0, texts.length), ads, wait, same, sameHrs };
+  return { texts, days: days.slice(0, texts.length), ads, wait, same, sameHrs, missed };
 }
 const fbWhenLabel = (d) => d === 1 ? "the next day" : `day ${d}`;
 if (FB_ON()) {
@@ -13210,7 +13261,7 @@ if (FB_ON()) {
       ${step(3, "Follow-up texts", `<div id="fb-sw-box">${fbSwitchHTML()}</div>
         <p class="note">While it's on, a new Facebook lead gets Text 1 after the wait you set on it (10 minutes after they fill in the form unless you change it, and never sooner than 5 minutes after the lead shows up here), so you can call them first. One more goes the same day, so many hours after the lead comes in (4 unless you change it), unless that would be 8 PM or later. Text 1 can go until 10 PM, so a lead at 9 PM still gets it that evening; one that comes in later gets it at 8 AM. The same-day text and the rest go on the days you set, always between 8 AM and 8 PM. If you reach them, log the call result on the lead: anything other than No answer or Left voicemail stops the texts. They also stop for good as soon as they text back anything at all, text STOP, get an estimate or job booked, are moved past Contacted (Lost included) or marked do not contact, or you tap Stop these texts on the lead. Vacation mode holds them. Only leads that come in while it's on get them, and someone who's already in your CRM gets none.</p>
         <p class="note">Words that fill themselves in: <b>{greeting}</b> Good morning, afternoon or evening · <b>{first}</b> their first name · <b>{source}</b> Facebook or Instagram, whichever they answered on · <b>{service}</b> what they asked for · <b>{offer}</b> the offer on the ad they answered · <b>{times}</b> your next three open estimate times from Google Calendar. A blank text is skipped, and so is one with {offer} when the ad isn't on the list below.</p>
-        ${texts.map((t, i) => `<div class="tpl"><div class="row spread"><b>Text ${i + 1}</b>${i === 0 ? `<label class="row note">Minutes after the form <input type="number" data-fbw min="0" max="120" step="1" value="${esc(fbWaitMin())}" style="width:84px" aria-label="Minutes Text 1 waits after the form"></label>` : `<label class="row note">Day <input type="number" data-fbd min="1" max="365" step="1" value="${esc(days[i])}" style="width:84px" aria-label="Day Text ${i + 1} goes"></label>`}</div><textarea data-fbt rows="${t.length > 170 ? 4 : 3}" aria-label="Text ${i + 1}">${esc(t)}</textarea></div>${i === 0 ? `<div class="tpl"><div class="row spread"><b>Same day</b><label class="row note">Hours after the lead comes in <input type="number" data-fbsh min="1" max="8" step="1" value="${esc(fbSameHrs())}" style="width:84px" aria-label="Hours after the lead comes in that the same-day text goes"></label></div><textarea data-fbs rows="3" aria-label="Same-day text">${esc(fbSameText())}</textarea><p class="note">One more text the same day as Text 1. It's passed over when its time would be 8 PM or later (with 4 hours, a lead that comes in after 4 PM gets none), and when it's left blank.</p></div>` : ""}`).join("")}
+        ${texts.map((t, i) => `<div class="tpl"><div class="row spread"><b>Text ${i + 1}</b>${i === 0 ? `<label class="row note">Minutes after the form <input type="number" data-fbw min="0" max="120" step="1" value="${esc(fbWaitMin())}" style="width:84px" aria-label="Minutes Text 1 waits after the form"></label>` : `<label class="row note">Day <input type="number" data-fbd min="1" max="365" step="1" value="${esc(days[i])}" style="width:84px" aria-label="Day Text ${i + 1} goes"></label>`}</div><textarea data-fbt rows="${t.length > 170 ? 4 : 3}" aria-label="Text ${i + 1}">${esc(t)}</textarea></div>${i === 0 ? `<div class="tpl"><div class="row spread"><b>Same day</b><label class="row note">Hours after the lead comes in <input type="number" data-fbsh min="1" max="8" step="1" value="${esc(fbSameHrs())}" style="width:84px" aria-label="Hours after the lead comes in that the same-day text goes"></label></div><textarea data-fbs rows="3" aria-label="Same-day text">${esc(fbSameText())}</textarea><p class="note">One more text the same day as Text 1. It's passed over when its time would be 8 PM or later (with 4 hours, a lead that comes in after 4 PM gets none), and when it's left blank.</p></div><div class="tpl"><div id="fb-mc-sw">${fbMcSwHTML()}</div><textarea data-fbm rows="3" aria-label="Text after a missed call">${esc(fbMissedText())}</textarea><p class="note">While this is on, logging No answer or Left voicemail on a Facebook or Instagram lead sends them this text right away, once a day at most. If their Text 1 hasn't gone yet, Text 1 goes right then instead, so they don't get two hellos. None goes when they've ever texted you, are marked do not contact or texted STOP, outside 8 AM to 10 PM, or while vacation mode is on. Undo on the call result stops it if it hasn't gone yet.</p></div>` : ""}`).join("")}
         <h3>Your ads and their offers</h3><p class="note">{offer} and, when the form doesn't say, {service} come from the ad the lead answered. Each row covers every ad whose name starts with those words (or, failing that, has them in it).</p>
         <div id="fb-ads" class="stack">${ads.map(adRow).join("")}</div>
         <div class="row"><button class="btn sm" data-act="fb-ad-add">Add an ad</button></div>
@@ -13261,11 +13312,11 @@ if (FB_ON()) {
     },
     "fb-ad-add": () => { const box = $("#fb-ads"); if (box) box.insertAdjacentHTML("beforeend", `<div class="row" data-fba><input type="text" data-k="match" placeholder="How the ad's name starts" style="flex:1 1 150px" aria-label="How the ad's name starts"><input type="text" data-k="service" placeholder="What it's for" style="flex:1 1 170px" aria-label="What the ad is for"><input type="text" data-k="offer" placeholder="The offer" style="flex:2 1 220px" aria-label="The ad's offer"><button class="btn sm ghost" data-act="fb-ad-rm" aria-label="Remove this ad">Remove</button></div>`); },
     "fb-ad-rm": (t) => { const row = t.closest("[data-fba]"); if (row) row.remove(); },
-    "fb-reset": () => { S.fbAsk = false; render(); },
+    "fb-reset": () => { S.fbAsk = false; S.fbMcAsk = false; render(); },
     "fb-save": async (t) => {
       const f = fbReadForm(); if (f.bad) { toast(f.bad, 7000); return; }
       t.disabled = true;
-      try { await fbDripSave({ texts: f.texts, days: f.days, ads: f.ads, wait: f.wait, same: f.same, sameHrs: f.sameHrs }); S.fbDrip = Object.assign({ kind: "fbdrip" }, S.fbDrip || {}, { texts: f.texts, days: f.days, ads: f.ads, wait: f.wait, same: f.same, sameHrs: f.sameHrs }); toast(fbDripOn() ? "Saved. Texts from now on use this wording." : "Saved."); }
+      try { await fbDripSave({ texts: f.texts, days: f.days, ads: f.ads, wait: f.wait, same: f.same, sameHrs: f.sameHrs, missed: f.missed }); S.fbDrip = Object.assign({ kind: "fbdrip" }, S.fbDrip || {}, { texts: f.texts, days: f.days, ads: f.ads, wait: f.wait, same: f.same, sameHrs: f.sameHrs, missed: f.missed }); toast(fbDripOn() ? "Saved. Texts from now on use this wording." : "Saved."); }
       catch (e) { toast("Couldn't save. Check your connection and try again.", 6000); }
       finally { t.disabled = false; }
     },
@@ -13288,6 +13339,25 @@ if (FB_ON()) {
       fbTopRefresh();
     },
     "fb-sw-no": () => { S.fbAsk = false; fbTopRefresh(); },
+    // the missed-call text's switch: on asks first, and saves the wording that's showing with it
+    "fb-mc-sw": async () => {
+      if (!fbOwner()) return;
+      if (!fbMissedOn()) { S.fbMcAsk = true; fbTopRefresh(); return; }
+      try { await fbDripSave({ missedOn: false, missedOffAt: new Date().toISOString() }); S.fbDrip = Object.assign({}, S.fbDrip || {}, { missedOn: false }); toast("Off. Logging a missed call doesn't text them anymore.", 5000); }
+      catch (e) { toast("Couldn't turn it off. Check your connection and try again.", 6000); }
+      fbTopRefresh();
+    },
+    "fb-mc-yes": async (t) => {
+      const el = $("#fb-form [data-fbm]"), missed = el ? el.value.replace(/\s+$/, "") : fbMissedText();
+      if (!missed.trim()) { toast("Type the missed-call text first.", 6000); return; }
+      if (missed.length > 1000) { toast("The missed-call text is too long. Keep it under 1,000 characters.", 7000); return; }
+      { const left = AP.leftover(AP.FB.text(missed, fbSample)); if (left) { toast(`The missed-call text has ${left} in it, which can't be filled in. Use ${FB_WORDS.join(", ")}.`, 7000); return; } }
+      t.disabled = true; const now = new Date().toISOString();
+      try { await fbDripSave({ missedOn: true, missedOnAt: now, missed }); S.fbDrip = Object.assign({ kind: "fbdrip" }, S.fbDrip || {}, { missedOn: true, missedOnAt: now, missed }); S.fbMcAsk = false; toast("On. A missed call on a Facebook lead texts them right after.", 5000); }
+      catch (e) { toast("Couldn't turn it on. Check your connection and try again.", 6000); }
+      fbTopRefresh();
+    },
+    "fb-mc-no": () => { S.fbMcAsk = false; fbTopRefresh(); },
     // on a lead: no more of these texts for them (it doesn't come back on)
     "fb-lead-stop": async (t, l) => {
       if (!l || !l.fb) return;
