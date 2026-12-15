@@ -8336,7 +8336,7 @@ function ibGo(id, leadId) {
 // with "Reply STOP to opt out." Blasts only send 8 AM to 8 PM Eastern (Florida's limits), and none in vacation mode.
 const TX_ON = () => STANDALONE && !!window.GIC;
 // 3: appointment reminders and re-clean texts (autotext.js). Texting works with 2; only the automatic texts need 3.
-const TEXT_SENDER_VERSION = 36, TEXT_SENDER_MIN = 2;
+const TEXT_SENDER_VERSION = 37, TEXT_SENDER_MIN = 2;
 const TX_STOP_LINE = "Reply STOP to opt out.";
 const TX_MAX = 1500; // characters in one text (Quo takes 1,600)
 S.texts = []; S.textBlasts = []; S.textRuns = {}; S.textSender = null; S.textOut = {}; S.textKey = null; S.textRulesOk = null;
@@ -10557,6 +10557,8 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
   // wait for 8 AM: "Facebook leads can get messages after 8 p.m. if they fill out the form"; version 28). The same-day
   // text and the rest still only go 8 AM to 8 PM.
   const FB_LATE = 22 * 60;
+  // Christmas Eve or Day came between the form and now (wall time), within 4 days: Text 1 had to wait for it
+  const fbQuietGap = (at, nowW) => { const t = Date.parse(at || ""); if (!t || Date.parse(nowW + ":00Z") - t > 4 * DAY + 6 * 3600000) return false; for (let d = wall(new Date(t)).slice(0, 10), i = 0; d < nowW.slice(0, 10) && i < 5; d = AP.addDay(d, 1), i++) if (AP.quiet(d)) return true; return false; };
   const fbFirstDue = (l) => !(+((l && l.fb) || {}).n) && ((l && l.fb) || {}).sd !== "due";
   function fbDrip(cfg, st, now, ctx) {
     const w = when(now), m = w.h * 60 + w.mi;
@@ -10634,7 +10636,8 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     // they texted back since the form (anything at all): Elias takes it from there
     if (F.query("texts", [["phone", "EQUAL", phone]], 300).some(t => t.dir === "in" && String(t.at || "") > since)) return stop("they texted back");
     if (F.query("jobs", prev.length ? [["leadId", "IN", [l.id].concat(prev)]] : [["leadId", "EQUAL", l.id]], 30, ["status", "kind"]).some(j => j.status !== "canceled")) return stop("an estimate or job is booked");
-    if (k === 1 && now.getTime() - (Date.parse(fb.at || "") || 0) > 13 * 3600000) return stop("the first text couldn't go out in time");
+    // (a form filled in on Christmas Eve or Day, or the night before, gets it the morning after: version 37)
+    if (k === 1 && now.getTime() - (Date.parse(fb.at || "") || 0) > 13 * 3600000 && !fbQuietGap(fb.at, nowW)) return stop("the first text couldn't go out in time");
     const tpl = same ? AP.FB.sameText(sw) : texts[k - 1], ad = AP.FB.ad(Array.isArray(sw.ads) ? sw.ads : AP.FB.ADS, fb.ad), offer = String((ad && ad.offer) || "").trim();
     // a blank text, or one about an offer when the ad has none, is passed over
     // the same-day one only goes on its own day, and no more than an hour after its time
@@ -11078,11 +11081,15 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
       pushes(st, now, ctx);
       if (!st.backfilled) { backfill(cfg, st, now, ctx); if (st.backfilled) st.backfilledPn = cfg.pn; }
       pollDelivery(cfg, now);
-      try { reviewAsks(cfg, st, now, ctx); } catch (e) { console.error("Review requests: " + e); }
-      try { fbDrip(cfg, st, now, ctx); } catch (e) { console.error("Facebook follow-up texts: " + e); }
-      blasts(cfg, st, now, ctx);
-      pastClients(cfg, st, now, ctx);
-      autoTexts(cfg, st, now, ctx);
+      // Christmas Eve and Christmas Day (version 37): none of the automatic texts. What's due waits: a reminder's time
+      // passes, an estimate, Facebook or Angi text goes the next day, a text blast picks up again in its hours
+      if (!AP.quiet(t.day)) {
+        try { reviewAsks(cfg, st, now, ctx); } catch (e) { console.error("Review requests: " + e); }
+        try { fbDrip(cfg, st, now, ctx); } catch (e) { console.error("Facebook follow-up texts: " + e); }
+        blasts(cfg, st, now, ctx);
+        pastClients(cfg, st, now, ctx);
+        autoTexts(cfg, st, now, ctx);
+      }
       if (held(st, now, cfg)) st.lastError = st.hold.msg;
       checkIn(st, now, force);
       return "ok";
@@ -11655,6 +11662,10 @@ function autoPlan() {
   // Text 1 waits so the owner can call first (elias, 2026-11-13): this many minutes after the form was filled in, and
   // never sooner than 5 minutes after the lead shows up in the CRM. 0 = right away.
   const FB_WAIT = 10;
+  // No automatic texts on Christmas Eve or Christmas Day (elias, 2026-12-15: "I want to make sure they don't get sent in
+  // December 24th, the Christmas day. or eve"): reminders, review requests, estimate, Facebook and Angi texts and text
+  // blasts all wait (script version 37). ymd: the Eastern day, "YYYY-MM-DD" (a wall time works too).
+  const quiet = (ymd) => /^\d{4}-12-2[45]$/.test(String(ymd || "").slice(0, 10));
   const fbWait = (sw) => { const w = sw ? sw.wait : null, n = w === "" || w == null ? FB_WAIT : Math.round(Number(w)); return n >= 0 && n <= 120 ? n : FB_WAIT; };
   // a call result that means they were never reached: the texts carry on. Any other one means the owner spoke with
   // them (or the number is wrong), and the texts stop.
@@ -11699,7 +11710,7 @@ function autoPlan() {
   const rvText = (body, o) => (o.first ? String(body || "") : hiFirst(String(body || ""), greet(mins(o.sent) / 60))).replace(/\{first\}/g, () => o.first || "there").replace(/\{day\}/g, () => rvDay(o.sent)).replace(/\{link\}/g, () => o.link || "{link}");
   const RV = { TEXT: RV_TEXT, day: rvDay, link: rvLink, text: rvText };
   const FB = { service: fbService, services: fbServices, ad: fbAd, text: fbText, slots: fbSlots, slotText: fbSlotText, days: fbDays, hm: fbHm, nextAt: fbNextAt, wait: fbWait, noReach: fbNoReach, sameText: fbSameText, sameHrs: fbSameHrs, forAngi: fbForAngi, ANGI_TIGHT: ANGI_TIGHT, SAME: FB_SAME, SAME_HRS: FB_SAME_HRS, WAIT: FB_WAIT, DAYS: FB_DAYS, TEXTS: FB_TEXTS, ADS: FB_ADS };
-  return { addDay: addDay, addMonths: addMonths, mins: mins, clock: clock, remAt: remAt, remLate: remLate, remList: remList, remTpl: remTpl, remKey: remKey, remOk: remOk, remWhen: remWhen, remText: remText, sender: sender, SENDERS: SENDERS, first: first, place: place, isWindow: isWindow, rcGroup: rcGroup, rcFill: rcFill, rcBody: rcBody, rcCount: rcCount, rcNext: rcNext, rcNorm: rcNorm, RC_ROOF: RC_ROOF, ETX: ETX, rcMonths: rcMonths, rcDue: rcDue, rcText: rcText, rcJobs: rcJobs, leftover: leftover, FB: FB, RV: RV };
+  return { addDay: addDay, addMonths: addMonths, mins: mins, clock: clock, remAt: remAt, remLate: remLate, remList: remList, remTpl: remTpl, remKey: remKey, remOk: remOk, remWhen: remWhen, remText: remText, sender: sender, SENDERS: SENDERS, first: first, place: place, isWindow: isWindow, rcGroup: rcGroup, rcFill: rcFill, rcBody: rcBody, rcCount: rcCount, rcNext: rcNext, rcNorm: rcNorm, RC_ROOF: RC_ROOF, ETX: ETX, rcMonths: rcMonths, rcDue: rcDue, rcText: rcText, rcJobs: rcJobs, leftover: leftover, quiet: quiet, FB: FB, RV: RV };
 }
 const AP = autoPlan();
 S.autoText = null; S.autoAsk = "";
@@ -11765,7 +11776,7 @@ function autoTopHTML() {
   const own = canEditBlast(), sv = S.textSender || {}, err = sv.autoError ? `<div class="banner warn">${esc(sv.autoError)}</div>` : "";
   const ready = !autoReady("reclean") ? `<p class="note">To send these by themselves, the texting script needs its new code first: Settings > Texting, steps 4 and 5. Until then they can't be turned on.</p>` : !autoReady("reminders") ? `<p class="note">Appointment reminders need the newest texting script code first: Settings > Texting, steps 4 and 5. Until then they can't be turned on.</p>` : !autoReady("review") ? `<p class="note">Review requests need the newest texting script code first: Settings > Texting, steps 4 and 5. Until then they can't be turned on.</p>` : "";
   return `<div class="panel-h"><h2>Automatic texts</h2></div>
-    <p class="note">These go out by themselves from your business number, between 8 AM and 8 PM (an 8 AM estimate booked the day before gets its reminder at 7 AM, and a review request goes right after its invoice, whatever the time), only while they're on. Vacation mode at the top of Email & Texts stops reminders and re-clean texts too, along with every blast. ${own ? "Read the texts below first. Nothing goes out until you turn it on here." : "Only Elias can turn them on."}</p>
+    <p class="note">These go out by themselves from your business number, between 8 AM and 8 PM (an 8 AM estimate booked the day before gets its reminder at 7 AM, and a review request goes right after its invoice, whatever the time), only while they're on. Vacation mode at the top of Email & Texts stops reminders and re-clean texts too, along with every blast. None of the automatic texts go on Christmas Eve or Christmas Day. ${own ? "Read the texts below first. Nothing goes out until you turn it on here." : "Only Elias can turn them on."}</p>
     ${autoSwitch("reminders", "Appointment reminders")}${autoSwitch("reclean", "Re-clean texts")}${autoSwitch("review", "Review requests")}${ready}${err}`;
 }
 function autoTopRefresh() { const el = $("#auto-top"); if (el && S.view === "settings" && S.setTab === "drips") el.innerHTML = autoTopHTML(); }
@@ -13152,6 +13163,7 @@ function fbMissedPlan(l, k) {
   if (!txCanSend()) return no("texting isn't working right now");
   if (vacIsOn()) return no("vacation mode is on");
   if (m < 8 * 60 || m >= FB_MISSED_LATE) return no("it only goes between 8 AM and 10 PM");
+  if (AP.quiet(now)) return no("no automatic texts go on Christmas Eve or Christmas Day");
   // anyone who has ever texted back gets nothing more by itself (elias, 2026-12-11)
   if (/texted back/.test(String(fb.stop || "")) || S.texts.some(t => t.dir === "in" && e164(t.phone) === phone)) return no("they've texted you before");
   if (l.fbMissedAt && wallOf(l.fbMissedAt).slice(0, 10) === now.slice(0, 10)) return no("they already got one today");
@@ -13259,7 +13271,7 @@ if (FB_ON()) {
         <div class="row"><input type="password" id="fb-key" placeholder="${c.has ? `Saved key ending in ${esc(c.last4)}` : "Paste the key"}" autocomplete="off" spellcheck="false" style="flex:1 1 240px" aria-label="Facebook key"><button class="btn primary" data-act="fb-key-save">Save</button>${c.has ? `<button class="btn ghost" data-act="fb-key-del">Remove</button>` : ""}</div>`)}
       ${step(2, "Get told about each new lead", `<p class="note">Every new Facebook lead sends a notification to your phone: who it is, what they want cleaned and the city. Turn that on or off in Settings > Notifications. The lead is on Today under New leads, and tapping the notification opens it.</p>`)}
       ${step(3, "Follow-up texts", `<div id="fb-sw-box">${fbSwitchHTML()}</div>
-        <p class="note">While it's on, a new Facebook lead gets Text 1 after the wait you set on it (10 minutes after they fill in the form unless you change it, and never sooner than 5 minutes after the lead shows up here), so you can call them first. One more goes the same day, so many hours after the lead comes in (4 unless you change it), unless that would be 8 PM or later. Text 1 can go until 10 PM, so a lead at 9 PM still gets it that evening; one that comes in later gets it at 8 AM. The same-day text and the rest go on the days you set, always between 8 AM and 8 PM. If you reach them, log the call result on the lead: anything other than No answer or Left voicemail stops the texts. They also stop for good as soon as they text back anything at all, text STOP, get an estimate or job booked, are moved past Contacted (Lost included) or marked do not contact, or you tap Stop these texts on the lead. Vacation mode holds them. Only leads that come in while it's on get them, and someone who's already in your CRM gets none.</p>
+        <p class="note">While it's on, a new Facebook lead gets Text 1 after the wait you set on it (10 minutes after they fill in the form unless you change it, and never sooner than 5 minutes after the lead shows up here), so you can call them first. One more goes the same day, so many hours after the lead comes in (4 unless you change it), unless that would be 8 PM or later. Text 1 can go until 10 PM, so a lead at 9 PM still gets it that evening; one that comes in later gets it at 8 AM. The same-day text and the rest go on the days you set, always between 8 AM and 8 PM. If you reach them, log the call result on the lead: anything other than No answer or Left voicemail stops the texts. They also stop for good as soon as they text back anything at all, text STOP, get an estimate or job booked, are moved past Contacted (Lost included) or marked do not contact, or you tap Stop these texts on the lead. Vacation mode holds them, and none go on Christmas Eve or Christmas Day. Only leads that come in while it's on get them, and someone who's already in your CRM gets none.</p>
         <p class="note">Words that fill themselves in: <b>{greeting}</b> Good morning, afternoon or evening · <b>{first}</b> their first name · <b>{source}</b> Facebook or Instagram, whichever they answered on · <b>{service}</b> what they asked for · <b>{offer}</b> the offer on the ad they answered · <b>{times}</b> your next three open estimate times from Google Calendar. A blank text is skipped, and so is one with {offer} when the ad isn't on the list below.</p>
         ${texts.map((t, i) => `<div class="tpl"><div class="row spread"><b>Text ${i + 1}</b>${i === 0 ? `<label class="row note">Minutes after the form <input type="number" data-fbw min="0" max="120" step="1" value="${esc(fbWaitMin())}" style="width:84px" aria-label="Minutes Text 1 waits after the form"></label>` : `<label class="row note">Day <input type="number" data-fbd min="1" max="365" step="1" value="${esc(days[i])}" style="width:84px" aria-label="Day Text ${i + 1} goes"></label>`}</div><textarea data-fbt rows="${t.length > 170 ? 4 : 3}" aria-label="Text ${i + 1}">${esc(t)}</textarea></div>${i === 0 ? `<div class="tpl"><div class="row spread"><b>Same day</b><label class="row note">Hours after the lead comes in <input type="number" data-fbsh min="1" max="8" step="1" value="${esc(fbSameHrs())}" style="width:84px" aria-label="Hours after the lead comes in that the same-day text goes"></label></div><textarea data-fbs rows="3" aria-label="Same-day text">${esc(fbSameText())}</textarea><p class="note">One more text the same day as Text 1. It's passed over when its time would be 8 PM or later (with 4 hours, a lead that comes in after 4 PM gets none), and when it's left blank.</p></div><div class="tpl"><div id="fb-mc-sw">${fbMcSwHTML()}</div><textarea data-fbm rows="3" aria-label="Text after a missed call">${esc(fbMissedText())}</textarea><p class="note">While this is on, logging No answer or Left voicemail on a Facebook or Instagram lead sends them this text right away, once a day at most. If their Text 1 hasn't gone yet, Text 1 goes right then instead, so they don't get two hellos. None goes when they've ever texted you, are marked do not contact or texted STOP, outside 8 AM to 10 PM, or while vacation mode is on. Undo on the call result stops it if it hasn't gone yet.</p></div>` : ""}`).join("")}
         <h3>Your ads and their offers</h3><p class="note">{offer} and, when the form doesn't say, {service} come from the ad the lead answered. Each row covers every ad whose name starts with those words (or, failing that, has them in it).</p>
