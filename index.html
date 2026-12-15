@@ -8336,7 +8336,7 @@ function ibGo(id, leadId) {
 // with "Reply STOP to opt out." Blasts only send 8 AM to 8 PM Eastern (Florida's limits), and none in vacation mode.
 const TX_ON = () => STANDALONE && !!window.GIC;
 // 3: appointment reminders and re-clean texts (autotext.js). Texting works with 2; only the automatic texts need 3.
-const TEXT_SENDER_VERSION = 37, TEXT_SENDER_MIN = 2;
+const TEXT_SENDER_VERSION = 38, TEXT_SENDER_MIN = 2;
 const TX_STOP_LINE = "Reply STOP to opt out.";
 const TX_MAX = 1500; // characters in one text (Quo takes 1,600)
 S.texts = []; S.textBlasts = []; S.textRuns = {}; S.textSender = null; S.textOut = {}; S.textKey = null; S.textRulesOk = null;
@@ -10018,7 +10018,13 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
   const fbIso = (s) => { const t = Date.parse(String(s || "").replace(/([+-]\d\d)(\d\d)$/, "$1:$2")); return t ? new Date(t).toISOString() : ""; };
   const phoneForms = (d) => { const a = d.slice(0, 3), b = d.slice(3, 6), c = d.slice(6), fm = "(" + a + ") " + b + "-" + c; return [d, "1" + d, "+1" + d, a + "-" + b + "-" + c, fm, "(" + a + ")" + b + "-" + c, a + "." + b + "." + c, a + " " + b + " " + c, "+1 " + a + "-" + b + "-" + c, "+1 " + fm, "1-" + a + "-" + b + "-" + c, "+1 " + a + " " + b + " " + c]; };
   function fbPush(st, title, body, link) {
-    try { const p = F.get("private/push"), devs = p && p.kind === "push" ? Object.keys(p.devices || {}).filter(id => p.devices[id] && p.devices[id].token) : []; if (devs.length && p.leads !== false) pushOut(st, p, devs, title, body, link); } catch (e) {}
+    // (version 38) the last copy of the phones to tell is kept here for 6 hours, so a notice still goes out while the
+    // CRM's database can't be read, as on 12/14 when a Facebook lead couldn't be saved and no notice reached the owner
+    try {
+      let p = null; try { p = F.get("private/push"); if (p) CACHE.put("fbpushdoc", JSON.stringify(p), 21600); } catch (e) { try { p = JSON.parse(CACHE.get("fbpushdoc") || "null"); } catch (e2) {} }
+      const devs = p && p.kind === "push" ? Object.keys(p.devices || {}).filter(id => p.devices[id] && p.devices[id].token) : []; if (devs.length && p.leads !== false) return pushOut(st, p, devs, title, body, link) > 0;
+    } catch (e) {}
+    return false;
   }
   // what the CRM shows in Settings > Facebook leads (saved when it changes)
   function fbStatus(o) {
@@ -10081,7 +10087,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
   const fbEnv = () => { let m = null, s, tb = null, inn = null; return { main: () => m || (m = F.get("settings/main") || {}), sw: () => s !== undefined ? s : (s = F.get("settings/blast-fbdrip") || null), tb: () => tb || (tb = F.get("settings/blast-textblock") || {}), inn: () => inn || (inn = (F.get("private/fbin") || {}).ids || {}) }; };
   // one entry → a lead in New Meta leads (version 25; New before that). true when it's new here, false when it was
   // here already.
-  function fbMake(x, f, at, now, env, st) {
+  function fbMake(x, f, at, now, env, st, seen) {
     const id = "meta-" + x.id, key = "L" + x.id;
     // one that was brought in before never comes in again, even after it's deleted in the CRM
     if (env.inn()[key]) return false;
@@ -10089,7 +10095,10 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     const d10 = e ? e.slice(2) : "", phone = e ? "(" + d10.slice(0, 3) + ") " + d10.slice(3, 6) + "-" + d10.slice(6) : String(v.phone || "");
     const sw = env.sw(), ad = AP.FB.ad(sw && Array.isArray(sw.ads) ? sw.ads : AP.FB.ADS, x.ad_name), kind = String(v.kind || "").toLowerCase();
     const type = /rental|manage|tenant/.test(kind) ? "Property manager" : /hoa|condo/.test(kind) && !/business/.test(kind) ? "HOA / Condo" : /business|commercial|hoa|store|office/.test(kind) ? "Commercial" : "Residential";
-    const olds = fbDups(id, e, v.email, FB_DUPF), dup = olds[0] || null, fresh = now.getTime() - Date.parse(at) < 13 * 3600000, on = !!(sw && sw.kind === "fbdrip" && sw.on === true);
+    const olds = fbDups(id, e, v.email, FB_DUPF), dup = olds[0] || null, on = !!(sw && sw.kind === "fbdrip" && sw.on === true);
+    // in time for the texts: the script saw it within 13 hours of the form, and (version 38) it's here within a day of it,
+    // even when the CRM couldn't save it right away (12/14: Chris Rambeau's lead waited on a database outage and got none)
+    const fresh = (seen || now.getTime()) - Date.parse(at) < 13 * 3600000 && now.getTime() - Date.parse(at) < DAY;
     // every earlier lead with their number came from a form (Facebook or Angi): they start over here, unless fbAgainNo says not
     const again = !!(dup && e && olds.every(o => o.fb)), no = again ? fbAgainNo(olds, at, e) : "";
     // the number is on a contact however it's written there (the CRM keeps that list, and its do not contact numbers)
@@ -10102,7 +10111,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     const first1 = () => { const w = AP.FB.wait(sw); return wall(new Date(Math.max((Date.parse(at) || now.getTime()) + w * 60000, now.getTime() + Math.min(5, w) * 60000) + (w ? 59000 : 0))); };
     const notes = [v.picks.length ? "Wants: " + v.picks.join(", ") : "", v.kind ? "Property: " + v.kind : "", v.timing ? "When: " + v.timing : ""].concat(v.extra, [x.ad_name ? "Ad: " + x.ad_name + (where ? " (" + where + ")" : "") : x.is_organic ? "Not from an ad (the form was shared or opened from the Page)" : "", f.name ? "Form: " + f.name : "", again && !no ? "They filled out a form before" + fbAs(dup) + "." + (why ? "" : " The follow-up texts start over on this new lead.") : dup ? "Already in your CRM" + (dup.name || dup.company ? " as " + String(dup.name || dup.company) : "") + ", so no automatic texts went to them." : known ? "This number is already on a contact in your CRM, so no automatic texts went to them." : ""]).filter(Boolean).join("\n");
     const cut = fbCut;
-    const fb = { id: String(x.id), form: String(f.id), formName: cut(f.name, 60), ad: cut(x.ad_name, 200), adset: cut(x.adset_name, 200), campaign: cut(x.campaign_name, 200), platform: /^ig|insta/i.test(String(x.platform || "")) ? "ig" : "fb", at: at, picks: v.picks.slice(0, 12).map(p => cut(p, 80)), timing: cut(v.timing, 120), service: AP.FB.service(v.picks, ad && ad.service), n: 0, next: why ? "" : first1(), stop: why, dup: dup ? dup.id : "" };
+    const fb = { id: String(x.id), form: String(f.id), formName: cut(f.name, 60), ad: cut(x.ad_name, 200), adset: cut(x.adset_name, 200), campaign: cut(x.campaign_name, 200), platform: /^ig|insta/i.test(String(x.platform || "")) ? "ig" : "fb", at: at, picks: v.picks.slice(0, 12).map(p => cut(p, 80)), timing: cut(v.timing, 120), service: AP.FB.service(v.picks, ad && ad.service), n: 0, next: why ? "" : first1(), stop: why, dup: dup ? dup.id : "", got: now.toISOString() };
     if (again && !why) fb.prev = olds.map(o => o.id);
     const doc = { name: cut(v.name, 120), company: cut(v.company, 120), phone: cut(phone, 40), email: cut(v.email, 200), address: cut([v.address, v.address && v.state && v.address.indexOf(v.state) < 0 ? v.state : "", v.address && v.zip && v.address.indexOf(v.zip) < 0 ? v.zip : ""].filter(Boolean).join(", "), 300), city: cut(v.city, 80), type: type, source: FB_SRC, stage: "meta", stageSince: day, metaAt: now.toISOString(), services: AP.FB.services(v.picks, env.main().priceBook), value: 0, nextFollowUp: "", dnc: false, list: "leads", notes: cut(notes, 3000), createdAt: at, updatedAt: now.toISOString(), activity: [{ at: now.toISOString(), type: "created", text: "New Facebook lead" + (x.ad_name ? " from the ad " + cut(x.ad_name, 200) : "") }], fb: fb };
     const mark = () => {
@@ -10220,6 +10229,8 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
             // Facebook's own id for the lead (written l:123...); without one, the row's date, phone, email and name
             const raw = cell(FB_SHEET.id), sid = typeof raw === "number" ? (Number.isSafeInteger(raw) && raw > 9999 ? String(raw) : "") : /^(l:)?\d{5,20}$/i.test(str(raw)) ? str(raw).replace(/^l:/i, "") : ""; lid = sid || "x" + fbHash([at, digits(one("phone_number")), one("email").toLowerCase(), one("full_name") || one("first_name") + " " + one("last_name")].join("|"));
             if (env.inn()["L" + lid] || (sh.gone && sh.gone[lid])) continue;
+            // one that couldn't be saved for half an hour is tried every 10 minutes after that (version 38)
+            if (sh.bad && sh.bad[lid] && CACHE.get("fbrow" + lid)) { if (!stuck) upto = from + r - 1; stuck = true; continue; }
             if (made >= 25) { if (!stuck) upto = from + r - 1; full = true; break; }
             const org = str(cell(FB_SHEET.is_organic)).toLowerCase();
             x = { id: lid, ad_id: bare(cell(FB_SHEET.ad_id)), ad_name: str(cell(FB_SHEET.ad_name)), adset_name: str(cell(FB_SHEET.adset_name)), campaign_name: str(cell(FB_SHEET.campaign_name)), is_organic: /^(true|yes|1)$/.test(org) ? true : /^(false|no|0)$/.test(org) ? false : undefined, platform: str(cell(FB_SHEET.platform)), field_data: fd, noTime: !at };
@@ -10227,15 +10238,29 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
             } catch (e) { console.error("Facebook leads sheet, row " + (from + r) + " of " + T.name + ": " + e); continue; }
             env.sw(); env.main();
             try {
-              if (fbMake(x, f, at || now.toISOString(), now, env, st)) { made++; sh.n = (sh.n || 0) + 1; if (at > String(sh.last || "")) sh.last = at; }
+              if (fbMake(x, f, at || now.toISOString(), now, env, st, sh.bad && sh.bad[lid])) { made++; sh.n = (sh.n || 0) + 1; if (at > String(sh.last || "")) sh.last = at; }
               if (sh.bad && sh.bad[lid]) delete sh.bad[lid];
+              if (sh.told2 && sh.told2[lid]) delete sh.told2[lid];
             } catch (e) {
-              // one row that can't be saved doesn't hold up the others: it's tried again for half an hour, then left out
+              // one row that can't be saved doesn't hold up the others. Version 38: it's tried again every run for half an
+              // hour, then every 10 minutes for 3 days (12/14 it was left out after half an hour while the CRM's database
+              // was over its daily limit, so Chris Rambeau's lead never came in and got no texts); the owner is told about
+              // it after 10 minutes, with their name and number so he can call. Its texts start once it's in.
               console.error("Facebook lead " + lid + " (sheet): " + e);
               const b = sh.bad && typeof sh.bad === "object" && Object.keys(sh.bad).length < 30 ? sh.bad : (sh.bad = {}); b[lid] = b[lid] || now.getTime();
-              if (now.getTime() - b[lid] < 30 * 60000) { if (!stuck) upto = from + r - 1; stuck = true; }
+              if (now.getTime() - b[lid] >= 30 * 60000) CACHE.put("fbrow" + lid, "1", 540);
+              if (now.getTime() - b[lid] >= 10 * 60000) {
+                const told = sh.told2 && typeof sh.told2 === "object" ? sh.told2 : (sh.told2 = {});
+                if (!told[lid] || (told[lid] < 0 && now.getTime() + told[lid] > 30 * 60000)) try {
+                  const v = fbFields(x.field_data, f.q), e = e164(v.phone), ph = e ? "(" + e.slice(2, 5) + ") " + e.slice(5, 8) + "-" + e.slice(8) : fbCut(v.phone || v.email || "", 80), who = fbCut(v.name || "Someone", 60) + (ph ? " (" + ph + ")" : "");
+                  // told once; when the notice itself can't go, tried again in half an hour
+                  told[lid] = fbPush(st, "A Facebook lead is waiting", who + " filled out your Facebook form, but the CRM can't save it yet. It keeps trying, and their texts start once it's in.", "./?open=fbleads") ? 1 : -now.getTime();
+                  Object.keys(told).filter(k => !b[k]).forEach(k => { delete told[k]; });
+                } catch (e2) { console.error("Facebook lead " + lid + ", the notice: " + e2); }
+              }
+              if (now.getTime() - b[lid] < 3 * DAY) { if (!stuck) upto = from + r - 1; stuck = true; }
               else {
-                delete b[lid]; sh.lost = (sh.lost || 0) + 1; sh.lostAt = now.getTime();
+                delete b[lid]; if (sh.told2) delete sh.told2[lid]; sh.lost = (sh.lost || 0) + 1; sh.lostAt = now.getTime();
                 const gone = sh.gone && typeof sh.gone === "object" ? sh.gone : (sh.gone = {}); gone[lid] = now.getTime();
                 Object.keys(gone).sort((a, c) => gone[c] - gone[a]).slice(40).forEach(k => { delete gone[k]; });
                 fbPush(st, "A Facebook lead couldn't be saved", "One row of your Facebook leads sheet couldn't be brought into the CRM. Look for it in the sheet.", "./?open=fbleads");
@@ -10247,7 +10272,13 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
       }
     } catch (e) {
       const m = String((e && e.message) || e), k = /permission to call|Required permissions|Authorization is required|SpreadsheetApp is not defined/i.test(m) ? "scope" : /permission to access|No item with the given ID|is missing|has been deleted|cannot be opened|not found|Unexpected error while getting the method or property openById/i.test(m) ? "access" : "retry";
-      if (k === "retry") { sh.miss = (sh.miss || 0) + 1; if (sh.miss >= 10) say(false, "Couldn't read your Facebook leads sheet. It keeps trying. Google said: " + fbCut(m.replace(/\s+/g, " "), 160)); save(); return; }
+      if (k === "retry") {
+        sh.miss = (sh.miss || 0) + 1;
+        // (version 38) after 10 tries in a row the owner is told once, so a lead doesn't sit unseen
+        if (sh.miss >= 10 && sh.told !== "retry" && fbPush(st, "Facebook leads can't come in right now", "The CRM can't bring in new Facebook leads at the moment. It keeps trying, and their texts start once they're in. Check your Facebook leads sheet for anyone new.", "./?open=fbleads")) sh.told = "retry";
+        if (sh.miss >= 10) { try { say(false, "Couldn't read your Facebook leads sheet. It keeps trying. Google said: " + fbCut(m.replace(/\s+/g, " "), 160)); } catch (e2) {} }
+        save(); return;
+      }
       const err = k === "scope" ? "Your texting script isn't allowed to read Google Sheets yet. On a computer, open Settings > Texting and do step 4 again with both buttons (the code and the settings), then step 5, and tap Allow when Google asks."
         : "Your texting script couldn't open that Google Sheet. Check the link, and that the sheet is in the Google account the texting script runs in" + (me() ? " (" + me() + ")" : "") + ", or shared with it.";
       CACHE.put("fbshoff", "1", 300); say(false, err);
@@ -10637,7 +10668,8 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     if (F.query("texts", [["phone", "EQUAL", phone]], 300).some(t => t.dir === "in" && String(t.at || "") > since)) return stop("they texted back");
     if (F.query("jobs", prev.length ? [["leadId", "IN", [l.id].concat(prev)]] : [["leadId", "EQUAL", l.id]], 30, ["status", "kind"]).some(j => j.status !== "canceled")) return stop("an estimate or job is booked");
     // (a form filled in on Christmas Eve or Day, or the night before, gets it the morning after: version 37)
-    if (k === 1 && now.getTime() - (Date.parse(fb.at || "") || 0) > 13 * 3600000 && !fbQuietGap(fb.at, nowW)) return stop("the first text couldn't go out in time");
+    // (version 38: from when the CRM got it, when that was later than the form, so a lead that waited on the CRM still gets it)
+    if (k === 1 && now.getTime() - Math.max(Date.parse(fb.at || "") || 0, Date.parse(fb.got || "") || 0) > 13 * 3600000 && !fbQuietGap(fb.at, nowW)) return stop("the first text couldn't go out in time");
     const tpl = same ? AP.FB.sameText(sw) : texts[k - 1], ad = AP.FB.ad(Array.isArray(sw.ads) ? sw.ads : AP.FB.ADS, fb.ad), offer = String((ad && ad.offer) || "").trim();
     // a blank text, or one about an offer when the ad has none, is passed over
     // the same-day one only goes on its own day, and no more than an hour after its time
