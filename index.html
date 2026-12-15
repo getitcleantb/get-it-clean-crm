@@ -14416,22 +14416,65 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
   }
   // on the never-email list, by address or by the whole company (@company.com)
   const supd = (k) => !!(F.get("osup/" + k) || F.get("osup/@" + k.split("@")[1]));
+  // many saves in one call to the database (Google gives a script about 20,000 outside calls a day, shared with the
+  // texting script, so a busy run must not spend one per save). Each save stands on its own: one that fails (someone
+  // saved that lead in between) doesn't stop the rest. ws: [{ path, o, mask, t, create }]; gives true/false for each.
+  const ROOT = "projects/" + PROJECT + "/databases/(default)/documents";
+  function encV(v) {
+    if (v == null) return { nullValue: null };
+    if (Array.isArray(v)) return { arrayValue: v.length ? { values: v.map(encV) } : {} };
+    if (typeof v === "boolean") return { booleanValue: v };
+    if (typeof v === "number") return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+    if (typeof v === "object") { const f = {}; Object.keys(v).forEach(k => { if (v[k] !== undefined) f[k] = encV(v[k]); }); return { mapValue: { fields: f } }; }
+    return { stringValue: String(v) };
+  }
+  function saveMany(ws) {
+    const out = [];
+    for (let i = 0; i < ws.length; i += 200) {
+      const part = ws.slice(i, i + 200);
+      const writes = part.map(w => {
+        const f = {}; Object.keys(w.o).forEach(k => { if (k !== "id" && k !== "_t" && k !== "_c" && w.o[k] !== undefined) f[k] = encV(w.o[k]); });
+        const x = { update: { name: ROOT + "/" + w.path, fields: f } };
+        if (w.create) x.currentDocument = { exists: false };
+        else { x.updateMask = { fieldPaths: w.mask || Object.keys(w.o) }; if (w.t) x.currentDocument = { updateTime: w.t }; }
+        return x;
+      });
+      let r = null, j = {};
+      try {
+        r = UrlFetchApp.fetch("https://firestore.googleapis.com/v1/" + ROOT + ":batchWrite", { method: "post", contentType: "application/json", headers: { Authorization: "Bearer " + ScriptApp.getOAuthToken() }, payload: JSON.stringify({ writes: writes }), muteHttpExceptions: true });
+        j = JSON.parse(r.getContentText() || "{}");
+      } catch (e) { r = null; }
+      if (!r || r.getResponseCode() >= 300 || !Array.isArray(j.status)) {
+        // no answer: one at a time, the old way
+        part.forEach(w => { try { out.push(w.create ? F.create(w.path, w.o) : F.patch(w.path, w.o, w.mask, w.t)); } catch (e) { out.push(false); } });
+        continue;
+      }
+      part.forEach((w, k) => out.push(!(j.status[k] && j.status[k].code)));
+    }
+    return out;
+  }
   const emailedBefore = (k, mine) => G.list("(to:" + k + " OR from:" + k + ") -in:drafts", 5).filter(x => (mine || []).indexOf(x.id) < 0).length > 0;
   function precheck(st) {
-    const todo = F.query("olead", [["chk", "EQUAL", 0]], 15);
+    const todo = F.query("olead", [["chk", "EQUAL", 0]], 50);
+    if (!todo.length) return 0;
+    const supSet = {}; F.query("osup", [], 5000, ["why"]).forEach(d => { supSet[d.id] = 1; });
+    const supIn = (k) => !!(supSet[k] || supSet["@" + k.split("@")[1]]);
+    const ws = [], t0 = Date.now();
     todo.forEach(l => {
+      if (Date.now() - t0 > 150000) return; // the rest next run
       const k = C.keyOf(l.email), issues = (l.issues || []).filter(x => ["no_mx", "emailed_before", "blocked", "suppressed"].indexOf(x) < 0);
       const add = (x) => { if (issues.indexOf(x) < 0) issues.push(x); };
       const bad = C.emailIssue(k);
       if (!bad) {
         if (blocked(k) || kylemont(l)) add("blocked");
-        if (supd(k)) add("suppressed");
+        if (supIn(k)) add("suppressed");
         if (mx(k.split("@")[1], st) === false) add("no_mx");
         if (emailedBefore(k, l.msgIds)) add("emailed_before");
       }
-      F.patch("olead/" + l.id, { chk: 1, chkAt: new Date().toISOString(), issues: issues }, ["chk", "chkAt", "issues"], l._t);
+      ws.push({ path: "olead/" + l.id, o: { chk: 1, chkAt: new Date().toISOString(), issues: issues }, mask: ["chk", "chkAt", "issues"], t: l._t });
     });
-    return todo.length;
+    saveMany(ws);
+    return ws.length;
   }
   const HARD = ["missing_email", "invalid_email", "typo", "no_mx", "blocked", "suppressed", "emailed_before", "in_crm"];
   const sendable = (l) => !(l.issues || []).some(x => HARD.indexOf(x) >= 0);
@@ -14444,10 +14487,12 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
     return tpls.find(t => t.forType && t.forType === ty) || tpls.find(t => t.forType === "Other commercial") || tpls[0] || null;
   }
   function prepare(st, now, s, budgetLeft) {
+    const waiting = F.query("omsg", [["status", "IN", ["draft", "approved"]]], 1000, ["status"]).length;
+    let room = Math.max(0, budgetLeft * 2 + 10 - waiting), made = 0, ai = 0;
+    if (!room) return 0;
     const due = F.query("olead", [["nextAt", "LESS_THAN_OR_EQUAL", iso(now.getTime() + 18 * 3600000)]], 80).sort((a, b) => String(a.nextAt).localeCompare(String(b.nextAt)));
     if (!due.length) return 0;
-    const waiting = F.query("omsg", [["status", "IN", ["draft", "approved"]]], 1000).length;
-    let room = Math.max(0, budgetLeft * 2 + 10 - waiting), made = 0, ai = 0;
+    const ws = [];
     const camps = {}, tpls = templates();
     for (const l of due) {
       if (made >= room || made >= 25) break;
@@ -14464,11 +14509,12 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
       let used = false;
       if (camp.ai !== false && s.ai && ai < 6) { ai++; try { const r = rewrite(l, m, step, tpl); if (r) { m.body = r.body; if (m.thread === "new" && r.subject) m.subject = r.subject; used = true; } } catch (e) { st.ai = "error: " + cut(e && e.message || e, 120); } }
       const id = l.id + "_" + step, nowIso = new Date().toISOString();
-      const ok = F.create("omsg/" + id, { kind: "omsg", leadId: l.id, campaignId: l.campaignId, step: step, of: days.length, to: C.keyOf(l.email), business: cut(l.business, 160), contact: cut(l.contact, 120),
-        subject: m.subject, body: m.body, thread: m.thread, status: s.mode === "auto" ? "approved" : "draft", dueAt: l.nextAt, ai: used, tpl: tpl.id || "", createdAt: nowIso, updatedAt: nowIso });
-      if (ok) made++;
-      F.patch("olead/" + l.id, { nextAt: null, pending: id, updatedAt: nowIso }, ["nextAt", "pending", "updatedAt"], l._t);
+      ws.push({ create: true, path: "omsg/" + id, o: { made: Utilities.getUuid(), kind: "omsg", leadId: l.id, campaignId: l.campaignId, step: step, of: days.length, to: C.keyOf(l.email), business: cut(l.business, 160), contact: cut(l.contact, 120),
+        subject: m.subject, body: m.body, thread: m.thread, status: s.mode === "auto" ? "approved" : "draft", dueAt: l.nextAt, ai: used, tpl: tpl.id || "", createdAt: nowIso, updatedAt: nowIso } });
+      ws.push({ path: "olead/" + l.id, o: { nextAt: null, pending: id, updatedAt: nowIso }, mask: ["nextAt", "pending", "updatedAt"], t: l._t });
+      made++;
     }
+    saveMany(ws);
     return made;
   }
   // the check-ins the owner scheduled ("Email them later"): written the evening before, as a reply in their conversation
@@ -14815,7 +14861,7 @@ const OR_ANSWERS = {
   coi: "Hi {first},\n\nAbsolutely. I've attached our certificate of insurance and W-9. Let me know a good day to come take a look and I'll put together a free estimate.\n\nThank you,"
 };
 // ---- the Outreach page (owner only) ----
-const OR_VERSION = 5;
+const OR_VERSION = 6;
 const OR_PARTS = (t) => { const o = {}; new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }).formatToParts(t).forEach(p => { if (p.type !== "literal") o[p.type] = +p.value; }); return { y: o.year, m: o.month, d: o.day, h: o.hour === 24 ? 0 : o.hour, mi: o.minute }; };
 const ORC = outreachCore(OR_PARTS);
 const OR_STATUS = [["new", "New Lead"], ["ready", "Ready to Contact"], ["contacted", "Contacted"], ["scheduled", "Follow-Up Scheduled"], ["replied", "Replied"], ["later", "Check Back Later"], ["interested", "Interested"], ["quote", "Quote Requested"], ["estimate", "Estimate Sent"], ["won", "Won"], ["lost", "Lost"], ["notint", "Not Interested"], ["unsub", "Unsubscribed"], ["bounced", "Bounced"]];
