@@ -1753,10 +1753,9 @@ const DISPO_GROUPS = [
     { k: "Crash out", stage: "lost", dnc: true, clear: true, crash: true, hint: "Angry. Blocks everything" }] }
 ];
 const DISPOSITIONS = DISPO_GROUPS.flatMap(g => g.items.map(d => Object.assign({ tone: g.tone }, d)));
-// Addresses elias contacts personally or never emails: kept off email blasts and drip emails however they are added.
-const BLOCKED_EMAILS = [/@lansbrooktampabay\.com$/i, /^jgregor@parker\.com$/i];
-// checked one address at a time, so an email box holding two ("a@x.com, b@y.com") is caught too
-const blockedEmail = (e) => String(e || "").split(/[\s,;<>()"']+/).some(x => x && BLOCKED_EMAILS.some(re => re.test(x)));
+// Addresses elias contacts personally or never emails: kept off email blasts and drip emails however they are added,
+// checked one address at a time, so an email box holding two ("a@x.com, b@y.com") is caught too (gicNo, in outreach_core.js)
+const blockedEmail = (e) => gicNo().email(e);
 const PAY_METHODS = ["Check", "Zelle", "Cash", "Card", "Venmo", "Other"];
 const EXP_CATS = ["Lead vendor", "Marketing", "Gas & chemicals", "Equipment", "Maintenance", "Employee / labor", "Insurance", "Other"];
 const PAID_WITH = ["Business card", "Business cash", "Elias card", "Cash", "Other"];
@@ -6530,7 +6529,7 @@ function blastRulesCheck(db) {
 const blastTemplates = () => S.blastTpl || BLAST_STARTERS;
 // contacts the HOA follow-up emails from the Claude project already go to (they were imported with that note)
 const onHoaFollowups = (l) => !l.hoaFollowupsOff && (l.activity || []).some(a => /automatic follow-ups|then automatic follow/i.test(a.text || ""));
-const isKylemont = (l) => /kylemont/i.test([l.name, l.company, l.email, l.area, l.address].join(" "));
+const isOffList = (l) => gicNo().word([l.name, l.company, l.email, l.area, l.address].join(" "));
 const emailKey = (e) => String(e || "").trim().toLowerCase();
 // one plain address: an email box holding two ("a@x.com, b@y.com") would send to both
 const oneAddr = (e) => /^[^\s@,;<>()"']+@[^\s@,;<>()"']+\.[a-z]{2,}$/i.test(String(e || "").trim());
@@ -6563,8 +6562,8 @@ function blastAddrs() {
     // an email box holding several addresses blocks each of them
     const ks = [k].concat(k.split(/[\s,;<>()"']+/).filter(x => x !== k && /@/.test(x)));
     const why = l.dnc ? "Do not contact" : l.unsubscribed ? "Asked to be removed" : l.emailBounced ? (l.emailWrong ? "Wrong person" : "Email bounced")
-      : l.noAutoEmail || blockedEmail(l.email) || BL_HASH.get(k) || isKylemont(l) ? "You email them yourself" : "";
-    if (why) ks.forEach(x => { if (!bad.has(x)) bad.set(x, { why, id: isKylemont(l) ? "" : l.id }); });
+      : l.noAutoEmail || blockedEmail(l.email) || BL_HASH.get(k) || isOffList(l) ? "You email them yourself" : "";
+    if (why) ks.forEach(x => { if (!bad.has(x)) bad.set(x, { why, id: isOffList(l) ? "" : l.id }); });
     if (onHoaFollowups(l)) ks.forEach(x => fu.add(x));
   });
   Object.keys(S.blastOut || {}).forEach(k => { const w = S.blastOut[k].why; if (!bad.has(k)) bad.set(k, { why: w === "bounced" ? "Email bounced" : w === "replied" ? "Wrote back to a blast" : "Asked to be removed", id: "" }); });
@@ -6603,7 +6602,7 @@ const MANAGED = "the communities you manage";
 // outreach and lostIds tell the sender who has since moved to Leads or been marked not interested.
 function blastRecipients(ids) {
   const by = new Map();
-  ids.map(leadById).filter(l => l && !isKylemont(l) && !blastBlock(l)).forEach(l => { const k = emailKey(l.email); if (!by.has(k)) by.set(k, []); by.get(k).push(l); });
+  ids.map(leadById).filter(l => l && !isOffList(l) && !blastBlock(l)).forEach(l => { const k = emailKey(l.email); if (!by.has(k)) by.set(k, []); by.get(k).push(l); });
   return [...by].map(([key, ls]) => {
     const firsts = [...new Set(ls.map(blastFirst))], comms = [...new Set(ls.map(blastCommunity))];
     return { key, email: key, leadIds: ls.map(l => l.id), first: firsts.length === 1 ? firsts[0] : "", community: ls.some(l => l.type === "Property manager") || comms.length > 3 ? MANAGED : andList(comms), names: ls.map(leadName),
@@ -6743,7 +6742,7 @@ function blastEditorHTML() {
 }
 // ---- 1. who gets it ----
 function blastGroups() {
-  const all = S.leads.filter(l => !isKylemont(l)), g = new Map();
+  const all = S.leads.filter(l => !isOffList(l)), g = new Map();
   const put = (k, l) => { if (!g.has(k)) g.set(k, []); g.get(k).push(l); };
   all.forEach(l => {
     if (isOutreach(l)) put(l.type === "Property manager" ? "Property management companies" : "HOAs: " + (l.area || l.city || "Other"), l);
@@ -6949,7 +6948,7 @@ Object.assign(EXTRA_ACTS, {
   "bl-open": (t) => { const b = S.blasts.find(x => x.id === t.dataset.id); if (b) openBlast(b); },
   "bl-quick": (t) => {
     const k = t.dataset.k, f = { hoa: l => isOutreach(l) && l.type !== "Property manager", pm: l => isOutreach(l) && l.type === "Property manager", cust: l => !isOutreach(l) && CUSTOMER_STAGES.includes(l.stage), open: l => !isOutreach(l) && !["paid", "completed", "lost"].includes(l.stage) }[k];
-    if (k === "none") BP.pick.clear(); else S.leads.filter(l => !isKylemont(l) && f(l) && easyPick(l)).forEach(l => BP.pick.add(l.id));
+    if (k === "none") BP.pick.clear(); else S.leads.filter(l => !isOffList(l) && f(l) && easyPick(l)).forEach(l => BP.pick.add(l.id));
     S.dirty = true; blastRefresh(["who"]);
   },
   "bl-msg-add": () => { blastRead(); const used = new Set(BD.messages.map(m => m.subject)); const nx = blastTemplates().find(t => !used.has(t.subject) && t.set !== "cust") || { subject: "", body: "Hi {first},\n\n" }; BD.messages.push({ subject: nx.subject, body: nx.body }); S.dirty = true; blastRefresh(["msgs"]); const c = $(`#modal [data-bl-msg="${BD.messages.length - 1}"] [data-bk="subject"]`); if (c) c.focus(); },
@@ -7040,7 +7039,7 @@ function blastSender(PROJECT, VERSION, coreFn, BLOCKED_SHA) {
   const parts = (t) => { const a = Utilities.formatDate(t, TZ, "yyyy M d H m").split(" ").map(Number); return { y: a[0], m: a[1], d: a[2], h: a[3], mi: a[4] }; };
   const C = coreFn(parts);
   const FINAL = ["replied", "removed", "bounced", "skipped"];
-  const BLOCKED = /@lansbrooktampabay\.com$|^jgregor@parker\.com$/i;
+  const BLOCKED = { test: (x) => gicNo().email(x) };
   let meCache = "";
   const me = () => meCache || (meCache = String(Session.getEffectiveUser().getEmail() || "").toLowerCase());
   const addrOf = (s) => { const m = String(s || "").match(/<([^>]+)>/); return String(m ? m[1] : s || "").trim().toLowerCase(); };
@@ -7055,7 +7054,7 @@ function blastSender(PROJECT, VERSION, coreFn, BLOCKED_SHA) {
   const hex = (bytes) => bytes.map(b => ((b + 256) % 256).toString(16).padStart(2, "0")).join("");
   // the never-email list; an email box holding several addresses is checked one address at a time
   const blocked = (a) => keyOf(a).split(/[\s,;<>()"']+/).filter(Boolean).some(x => BLOCKED.test(x) || BLOCKED_SHA.indexOf(hex(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, x))) >= 0);
-  const kylemont = (l) => /kylemont/i.test([l.name, l.company, l.email, l.area, l.address].join(" "));
+  const offList = (l) => gicNo().word([l.name, l.company, l.email, l.area, l.address].join(" "));
   const dayText = (t) => Utilities.formatDate(t, TZ, "MMM d");
   const scriptId = () => { try { return ScriptApp.getScriptId(); } catch (e) { return ""; } };
 
@@ -7425,7 +7424,7 @@ function blastSender(PROJECT, VERSION, coreFn, BLOCKED_SHA) {
     if (l.unsubscribed) return "Asked to be removed";
     if (l.emailBounced) return "Their email bounced";
     if (l.noAutoEmail || blocked(l.email)) return "You email them yourself";
-    if (kylemont(l)) return "Not emailed";
+    if (offList(l)) return "Not emailed";
     return "";
   }
   // and why one of the blast's own contacts can't get it now
@@ -7445,12 +7444,12 @@ function blastSender(PROJECT, VERSION, coreFn, BLOCKED_SHA) {
       if (r.code >= 300) throw fail("read the contacts", r);
       (Array.isArray(r.json) ? r.json : []).filter(x => x && x.document).map(x => docOf(x.document)).forEach(l => {
         const k = keyOf(l.email), why = k && hardNo(l); if (!why) return;
-        [k].concat(k.split(/[\s,;<>()"']+/).filter(x => x && x !== k && x.indexOf("@") > 0)).forEach(x => { if (!bad[x]) bad[x] = { why: why, id: l.id, name: kylemont(l) ? "" : l.name || l.company || "" }; });
+        [k].concat(k.split(/[\s,;<>()"']+/).filter(x => x && x !== k && x.indexOf("@") > 0)).forEach(x => { if (!bad[x]) bad[x] = { why: why, id: l.id, name: offList(l) ? "" : l.name || l.company || "" }; });
       });
     });
     return (ctx.bad = bad);
   }
-  // Contacts no flag marks but that still keep an address off (Kylemont, or a box that also holds a never-email address),
+  // Contacts no flag marks but that still keep an address off (a never-email name, or a box that also holds a never-email address),
   // each address in their box. Every contact is read, so it's done only right before an email goes.
   function boxIndex(ctx) {
     if (ctx.box) return ctx.box;
@@ -7458,8 +7457,8 @@ function blastSender(PROJECT, VERSION, coreFn, BLOCKED_SHA) {
     const r = call("post", ":runQuery", { structuredQuery: { from: [{ collectionId: "leads" }], select: { fields: fields.map(x => ({ fieldPath: x })) } } });
     if (r.code >= 300) throw fail("read the contacts", r);
     (Array.isArray(r.json) ? r.json : []).filter(x => x && x.document).map(x => docOf(x.document)).forEach(l => {
-      const k = keyOf(l.email); if (!k || !(kylemont(l) || blocked(k))) return;
-      [k].concat(k.split(/[\s,;<>()"']+/).filter(x => x && x !== k && x.indexOf("@") > 0)).forEach(x => { if (!box[x]) box[x] = { why: kylemont(l) ? "Not emailed" : "You email them yourself", id: l.id, name: kylemont(l) ? "" : l.name || l.company || "" }; });
+      const k = keyOf(l.email); if (!k || !(offList(l) || blocked(k))) return;
+      [k].concat(k.split(/[\s,;<>()"']+/).filter(x => x && x !== k && x.indexOf("@") > 0)).forEach(x => { if (!box[x]) box[x] = { why: offList(l) ? "Not emailed" : "You email them yourself", id: l.id, name: offList(l) ? "" : l.name || l.company || "" }; });
     });
     return (ctx.box = box);
   }
@@ -7483,7 +7482,7 @@ function blastSender(PROJECT, VERSION, coreFn, BLOCKED_SHA) {
     for (let i = 0; i < here.length; i++) { const why = leadNo(here[i], r); if (why) return stop("skipped", why); }
     // and anyone else on this address, added or changed since the blast was saved
     const ids = here.map(l => l.id), others = leadsAt([r.key].concat(here.map(l => l.email), here.map(l => String(l.email || "").trim()))).filter(l => keyOf(l.email) === r.key && ids.indexOf(l.id) < 0);
-    for (let i = 0; i < others.length; i++) { const why = hardNo(others[i]); if (why) return stop("skipped", why + " (" + (kylemont(others[i]) ? "another contact" : others[i].name || others[i].company || "another contact") + ", same email)"); }
+    for (let i = 0; i < others.length; i++) { const why = hardNo(others[i]); if (why) return stop("skipped", why + " (" + (offList(others[i]) ? "another contact" : others[i].name || others[i].company || "another contact") + ", same email)"); }
     const bx = badIndex(ctx)[r.key]; if (bx && ids.indexOf(bx.id) < 0) return stop("skipped", bx.why + " (" + (bx.name || "another contact") + ", same email)");
     // a reply the inbox check hasn't seen yet
     const since = Math.floor(Math.min(new Date(b.startedAt || b.createdAt || now).getTime(), st.lastReplyCheck ? new Date(st.lastReplyCheck).getTime() - 20 * 60000 : Infinity) / 1000);
@@ -7658,6 +7657,8 @@ function tick() { APP.tick(false); }
 ${blastSender.toString()}
 
 ${blastCore.toString()}
+
+${gicNo.toString()}
 `;
 const BLAST_MANIFEST = JSON.stringify({ timeZone: "America/New_York", runtimeVersion: "V8", exceptionLogging: "STACKDRIVER",
   oauthScopes: ["https://mail.google.com/", "https://www.googleapis.com/auth/datastore", "https://www.googleapis.com/auth/script.external_request", "https://www.googleapis.com/auth/script.scriptapp", "https://www.googleapis.com/auth/script.send_mail", "https://www.googleapis.com/auth/userinfo.email"] }, null, 2);
@@ -8116,7 +8117,7 @@ function ibReplyTo(t) {
   const blocked = to.concat(last.mine ? [] : [{ email: last.from }], to.length ? [] : held).map(dnc).find(Boolean) || null;
   return { to, cc, held, dead, last, blocked };
 }
-// a first name from the name on an email ("Mark Lindberg" or "Lindberg, Mark"), not an office's or a board's
+// a first name from the name on an email ("Mark Jones" or "Jones, Mark"), not an office's or a board's
 function ibFirstOf(p) {
   const n = p && p.name && p.name !== p.email ? p.name.trim() : "";
   if (!n || /\b(board|manager|management|office|association|hoa|condo|community|info|team|staff|admin|support|services?|llc|inc|company)\b/i.test(n)) return "";
@@ -8649,11 +8650,11 @@ let TB = null; const TBP = { pick: new Set(), q: "", confirm: "", saving: false 
 const TB_START = "Hi {first}, it's Elias with Get It Clean Tampa Bay. ";
 function newTextBlast() { return { id: "", kind: "textblast", name: "", status: "draft", body: TB_START, recipients: [], svc: {}, perHour: 20, start: "10:00", end: "18:00", days: [1, 2, 3, 4, 5, 6], startDate: today() }; }
 // why a lead can't be picked: no US number, an outreach contact, do not contact, a wrong number, one you contact
-// yourself, a number that texted STOP (or may have asked to stop), or Kylemont. Every contact with the same number counts:
+// yourself, a number that texted STOP (or may have asked to stop), or a never-contact name. Every contact with the same number counts:
 // a do not contact on one of them keeps the number out.
 function tbWhyOne(l) {
   if (l.dnc) return "Do not contact"; if (l.phoneBad) return "Wrong number";
-  if (blockedEmail(l.email)) return "You contact them yourself"; if (isOutreach(l)) return "Email outreach"; if (isKylemont(l)) return "Kylemont";
+  if (blockedEmail(l.email)) return "You contact them yourself"; if (isOutreach(l)) return "Email outreach"; if (isOffList(l)) return "You contact them yourself";
   return "";
 }
 function tbWhy(l) {
@@ -8687,7 +8688,7 @@ function tbSvcOk(l) {
 const tbSvcNote = () => { const { ins, outs } = tbSvcOn(); return [ins.length ? "only " + ins.join(" or ") : "", outs.length ? "not " + outs.join(" or ") : ""].filter(Boolean).join(", "); };
 function tbSvcHTML() {
   const m = tbTagMap(), n = {}, sv = TB.svc || {};
-  leadsOnly().filter(l => leadPhone(l) && !isKylemont(l)).forEach(l => (m[l.id] || []).forEach(t => { n[t] = (n[t] || 0) + 1; }));
+  leadsOnly().filter(l => leadPhone(l) && !isOffList(l)).forEach(l => (m[l.id] || []).forEach(t => { n[t] = (n[t] || 0) + 1; }));
   const names = [...new Set(Object.keys(n).sort((a, b) => n[b] - n[a] || a.localeCompare(b)).concat(Object.keys(sv)))];
   if (!names.length) return "";
   return `<div class="note">Services: tap one once to include only people who had or want it, again to exclude them, again to clear.</div>
@@ -8741,7 +8742,7 @@ function tbRead() {
 }
 function tbCandidates() {
   const q = TBP.q.trim().toLowerCase(), qd = digits(q);
-  return leadsOnly().filter(l => leadPhone(l) && !isKylemont(l) && tbSvcOk(l)).filter(l => !q || TBP.pick.has(l.id) || [l.name, l.company, l.city].join(" ").toLowerCase().includes(q) || (qd.length >= 3 && digits(l.phone).includes(qd)))
+  return leadsOnly().filter(l => leadPhone(l) && !isOffList(l) && tbSvcOk(l)).filter(l => !q || TBP.pick.has(l.id) || [l.name, l.company, l.city].join(" ").toLowerCase().includes(q) || (qd.length >= 3 && digits(l.phone).includes(qd)))
     .sort((a, b) => (TBP.pick.has(b.id) - TBP.pick.has(a.id)) || leadName(a).localeCompare(leadName(b)));
 }
 const hm = (s) => { const m = /^(\d\d):(\d\d)/.exec(String(s || "")); return m ? +m[1] * 60 + +m[2] : 0; };
@@ -8778,7 +8779,7 @@ function tbProblem(starting) {
   if (!String(TB.body || "").trim() || TB.body.trim() === TB_START.trim()) return "Write the text.";
   const odd = (String(TB.body).match(/\{[a-z]+\}/gi) || []).find(x => !/^\{(first|place)\}$/.test(x));
   if (odd) return `${odd} can't be filled in for each person in a text blast. Only {first} and {place} can. Take ${odd} out or write it out.`;
-  if (tbFill(TB.body, { first: "Christopher", place: "Lansbrook Village Homeowners" }).length > TX_MAX) return "That text is too long.";
+  if (tbFill(TB.body, { first: "Christopher", place: "Countryside Village Homeowners" }).length > TX_MAX) return "That text is too long.";
   if (!TB.days.length) return "Pick at least one day.";
   if (!(TB.start >= "08:00" && TB.end <= "20:00" && TB.start < TB.end)) return "Texts can go between 8 AM and 8 PM. Pick a start and an end in that window.";
   if (starting && !tbLive() && !tbRecipients([...TBP.pick]).length) return "Pick who gets it.";
@@ -8995,7 +8996,7 @@ document.addEventListener("change", (e) => {
 function textSender(PROJECT, VERSION, fsKit, SITE) {
   const TZ = "America/New_York", Q = "https://api.quo.com/v1/", DAY = 86400000, STOP_LINE = "Reply STOP to opt out.", MAX = 1500;
   const F = fsKit(PROJECT), AP = autoPlan();
-  const BLOCKED = /@lansbrooktampabay\.com|jgregor@parker\.com/i;
+  const BLOCKED = { test: (x) => gicNo().email(x) };
   // Texts that ask to stop. A STOP turns texts to the number off until they text START. "Asked to stop?" (MAYBE) has text
   // blasts and drip texts skip the number until the owner looks, so anything close to a stop is marked at least that.
   // A STOP needs a clear request: a carrier word on its own (STOPW), a text that is only opt-out phrases, give or take
@@ -9205,7 +9206,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
   const e164 = (p) => { const d = digits(p); if (d.length === 10 && /^[2-9]/.test(d)) return "+1" + d; if (d.length === 11 && d[0] === "1" && /^[2-9]/.test(d[1])) return "+" + d; return ""; };
   const phonesOf = (s) => (String(s || "").match(/(?<![\d+])(?:\+?1[\s.-]*)?\(?[2-9]\d{2}\)?[\s.-]*\d{3}[\s.-]*\d{4}(?!\d)/g) || []).map(e164).filter(Boolean);
   const pkey = (e) => "p" + digits(e);
-  const kylemont = (l) => /kylemont/i.test([l.name, l.company, l.email, l.area, l.address].join(" "));
+  const offList = (l) => gicNo().word([l.name, l.company, l.email, l.area, l.address].join(" "));
   const withStop = (s) => { s = String(s || "").replace(/\s+$/, ""); return /reply\s+stop\b[^\n]*$/i.test(s) ? s : s + "\n\n" + STOP_LINE; };
   // past clients (pastclients.js): {hi} "Hi Steve," or Good morning / afternoon / evening (Eastern) with no name, {when}
   // "back in 2021" or "a little while back" with no date, {first}
@@ -9588,7 +9589,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     const all = [{ l: l, main: true }].concat(ids.map(id => ({ l: F.get("leads/" + id) })).filter(o => o.l && phonesOf([o.l.phone, o.l.otherContacts].join(" ")).indexOf(x.phone) >= 0));
     for (const o of all) {
       const y = o.l;
-      const no = y.dnc ? "do not contact" : y.phoneBad ? "wrong number" : y.list === "outreach" ? "email outreach" : kylemont(y) ? "Kylemont" : BLOCKED.test(String(y.email || "")) ? "you contact them yourself" : "";
+      const no = y.dnc ? "do not contact" : y.phoneBad ? "wrong number" : y.list === "outreach" ? "email outreach" : offList(y) ? "you contact them yourself" : BLOCKED.test(String(y.email || "")) ? "you contact them yourself" : "";
       if (no) return o.main ? no : "same number as a contact marked " + no;
     }
     return { lead: l, phone: x.phone };
@@ -9832,7 +9833,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     if (outWhy(ctx.out()[k]) === "review") return done("may have asked to stop");
     if (ctx.block()[k]) return done(ctx.block()[k] === "bad" ? "wrong number" : "do not contact");
     const l = c.l ? F.get("leads/" + c.l) : null;
-    if (l && (l.dnc || kylemont(l) || BLOCKED.test(String(l.email || "")))) return done(l.dnc ? "do not contact" : "you contact them yourself");
+    if (l && (l.dnc || offList(l) || BLOCKED.test(String(l.email || "")))) return done(l.dnc ? "do not contact" : "you contact them yourself");
     const tid = "texts/rv-" + digits(c.p);
     if (F.get(tid)) return done("asked before");
     // asked by hand: a text of his own to them about a review in the last 60 days
@@ -10097,7 +10098,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     const type = /rental|manage|tenant/.test(kind) ? "Property manager" : /hoa|condo/.test(kind) && !/business/.test(kind) ? "HOA / Condo" : /business|commercial|hoa|store|office/.test(kind) ? "Commercial" : "Residential";
     const olds = fbDups(id, e, v.email, FB_DUPF), dup = olds[0] || null, on = !!(sw && sw.kind === "fbdrip" && sw.on === true);
     // in time for the texts: the script saw it within 13 hours of the form, and (version 38) it's here within a day of it,
-    // even when the CRM couldn't save it right away (12/14: Chris Rambeau's lead waited on a database outage and got none)
+    // even when the CRM couldn't save it right away (12/14: a lead waited on a database outage and got none)
     const fresh = (seen || now.getTime()) - Date.parse(at) < 13 * 3600000 && now.getTime() - Date.parse(at) < DAY;
     // every earlier lead with their number came from a form (Facebook or Angi): they start over here, unless fbAgainNo says not
     const again = !!(dup && e && olds.every(o => o.fb)), no = again ? fbAgainNo(olds, at, e) : "";
@@ -10244,7 +10245,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
             } catch (e) {
               // one row that can't be saved doesn't hold up the others. Version 38: it's tried again every run for half an
               // hour, then every 10 minutes for 3 days (12/14 it was left out after half an hour while the CRM's database
-              // was over its daily limit, so Chris Rambeau's lead never came in and got no texts); the owner is told about
+              // was over its daily limit, so a lead never came in and got no texts); the owner is told about
               // it after 10 minutes, with their name and number so he can call. Its texts start once it's in.
               console.error("Facebook lead " + lid + " (sheet): " + e);
               const b = sh.bad && typeof sh.bad === "object" && Object.keys(sh.bad).length < 30 ? sh.bad : (sh.bad = {}); b[lid] = b[lid] || now.getTime();
@@ -11334,6 +11335,8 @@ ${textSender.toString()}
 ${autoPlan.toString()}
 
 ${fsKit.toString()}
+
+${gicNo.toString()}
 `;
 const TEXT_MANIFEST = JSON.stringify({ timeZone: "America/New_York", runtimeVersion: "V8", exceptionLogging: "STACKDRIVER",
   oauthScopes: ["https://www.googleapis.com/auth/datastore", "https://www.googleapis.com/auth/script.external_request", "https://www.googleapis.com/auth/script.scriptapp", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/firebase.messaging", "https://www.googleapis.com/auth/firebase", "https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/gmail.readonly"] }, null, 2);
@@ -14235,6 +14238,19 @@ Object.assign(EXTRA_ACTS, {
 
 // The rules both the CRM and the script use (the script gets a copy of this function's code). parts(date) is a date's
 // Eastern clock. No outside state, no browser or Apps Script objects.
+// The never-email list and words that never go into automatic email, as fingerprints, so no customer's name or address
+// is written out in this public code (elias, 2026-12-17). email(): any address in a box, or its domain, is on it.
+// word(): a word in a name or address (or the start of a longer one) is on it.
+function gicNo() {
+  if (gicNo.k) return gicNo.k;
+  const h = (s) => { s = "gic|" + s; let a = 0xdeadbeef, b = 0x41c6ce57; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); } a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909); b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909); return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36); };
+  const ADDR = ["203ymop5fla"], DOM = ["k5rymolg0p"], WORD = ["22j5rlr8npj"], LEN = [8], memo = new Map();
+  const one = (x) => { const at = x.lastIndexOf("@"); return ADDR.indexOf(h(x)) >= 0 || (at > 0 && DOM.indexOf(h(x.slice(at + 1))) >= 0); };
+  const email = (e) => String(e || "").trim().toLowerCase().split(/[\s,;<>()"']+/).some(x => x && x.indexOf("@") > 0 && one(x));
+  const hit = (w) => { if (memo.has(w)) return memo.get(w); let y = false; for (const n of LEN) for (let i = 0; !y && i + n <= w.length; i++) y = WORD.indexOf(h(w.slice(i, i + n))) >= 0; if (memo.size > 20000) memo.clear(); memo.set(w, y); return y; };
+  const word = (t) => (String(t || "").toLowerCase().match(/[a-z0-9]+/g) || []).some(w => w.length >= 4 && hit(w));
+  return (gicNo.k = { email: email, word: word });
+}
 function outreachCore(parts) {
   const p2 = (n) => String(n).padStart(2, "0");
   const ymdOf = (t) => { const x = parts(t); return x.y + "-" + p2(x.m) + "-" + p2(x.d); };
@@ -14312,8 +14328,8 @@ function outreachCore(parts) {
     return { subject: thread === "new" ? (subject || "Exterior cleaning for " + fill("{business}", l)) : "", body: fill(a.body, l, x).replace(/\s+$/, ""), thread: thread, alt: alts.indexOf(a) };
   }
   // words a template or the AI must never put in front of a customer (elias: "follow-up" sounds salesy; the website and
-  // the Kylemont job are never mentioned)
-  const BANNED = /follow[\s-]?up|getitcleantb\.com|kylemont|https?:\/\/|www\./i;
+  // one job are never mentioned)
+  const BANNED_RE = /follow[\s-]?up|getitcleantb\.com|https?:\/\/|www\./i, BANNED = { test: (s) => BANNED_RE.test(s) || gicNo().word(s) };
 
   // ---- addresses ----
   const keyOf = (e) => String(e || "").trim().toLowerCase();
@@ -14329,8 +14345,8 @@ function outreachCore(parts) {
     const dom = k.split("@")[1]; if (TYPO[dom]) return "typo";
     return "";
   }
-  // the permanent never-email list (elias): John Gregor, all of the Lansbrook Master Association, Brian Thiel
-  const BLOCKED = /@lansbrooktampabay\.com$|^jgregor@parker\.com$/i;
+  // the permanent never-email list (elias), as fingerprints (gicNo)
+  const BLOCKED = { test: (x) => gicNo().email(x) };
 
   // ---- answers ----
   // what an email someone sent back means. Any real person's answer stops their emails; this only labels it.
@@ -14416,7 +14432,7 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
   const addrOf = (s) => { const m = String(s || "").match(/<([^>]+)>/); return C.keyOf(m ? m[1] : s); };
   const hex = (bytes) => bytes.map(b => ((b + 256) % 256).toString(16).padStart(2, "0")).join("");
   const blocked = (a) => { const k = C.keyOf(a); return !k || C.BLOCKED.test(k) || BLOCKED_SHA.indexOf(hex(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, k))) >= 0; };
-  const kylemont = (l) => /kylemont/i.test([l.business, l.contact, l.email, l.address, l.notes].join(" "));
+  const offList = (l) => gicNo().word([l.business, l.contact, l.email, l.address, l.notes].join(" "));
   const iso = (t) => new Date(t).toISOString();
   const cut = (s, n) => String(s || "").slice(0, n);
   const hist = (l, text, at) => [{ at: at || new Date().toISOString(), t: cut(text, 300) }].concat((l.hist || []).slice(0, 59));
@@ -14562,7 +14578,7 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
   // words point to (6 months for a plain "not now"), in the same conversation. It always waits under Approve, even in
   // automatic mode, and the owner can change the day or words or cancel it on the page.
   function autoLater(l, kind, own, m, mid, s, now) {
-    if (!l || !l.id || !C.validEmail(l.email) || blocked(l.email) || kylemont(l)) return;
+    if (!l || !l.id || !C.validEmail(l.email) || blocked(l.email) || offList(l)) return;
     const nowD = now || new Date(), day = C.laterGuess(own, nowD, s, kind === "notnow" ? 6 : 3), when = C.at(day, s.start).toISOString(), nowIso = nowD.toISOString();
     touch(l.id, y => {
       if (y.status !== "replied") return null; // something else changed them meanwhile
@@ -14628,7 +14644,7 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
       const add = (x) => { if (issues.indexOf(x) < 0) issues.push(x); };
       const bad = C.emailIssue(k);
       if (!bad) {
-        if (blocked(k) || kylemont(l)) add("blocked");
+        if (blocked(k) || offList(l)) add("blocked");
         if (supd(k)) add("suppressed");
         if (mx(k.split("@")[1], st) === false) add("no_mx");
         if (emailedBefore(k, l.msgIds)) add("emailed_before");
@@ -14741,7 +14757,7 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
     if (l.campaignId !== m.campaignId || (+l.step || 0) !== m.step || l.pending !== m.id) return skip(m, "Out of date (the contact was changed)"), "skip";
     if (ACTIVE.indexOf(l.status) < 0) return skip(m, "Status is " + l.status), "skip";
     const k = C.keyOf(l.email);
-    if (k !== m.to || C.emailIssue(k) || blocked(k) || kylemont(l) || !sendable(l)) return skip(m, "Address can't be emailed"), "skip";
+    if (k !== m.to || C.emailIssue(k) || blocked(k) || offList(l) || !sendable(l)) return skip(m, "Address can't be emailed"), "skip";
     if (supd(k)) { touch(l.id, x => ({ status: "unsub", nextAt: null, pending: null, hist: hist(x, "On the never-email list: emails stopped") })); return skip(m, "On the never-email list"), "skip"; }
     // claimed, so a second copy of the script (or an Undo in the CRM at this moment) can't send it too
     if (!F.patch("omsg/" + m.id, { status: "sending", updatedAt: new Date().toISOString() }, ["status", "updatedAt"], m._t)) return "skip";
@@ -14807,7 +14823,7 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
     if (!l) return skip(m, "The contact was deleted"), "skip";
     if (l.pending !== m.id || l.status !== "later") return skip(m, "Out of date (the contact was changed)"), "skip";
     const k = C.keyOf(l.email), lt = l.later || {};
-    if (k !== m.to || C.emailIssue(k) || blocked(k) || kylemont(l)) return skip(m, "Address can't be emailed"), "skip";
+    if (k !== m.to || C.emailIssue(k) || blocked(k) || offList(l)) return skip(m, "Address can't be emailed"), "skip";
     const sup = F.get("osup/" + k), supD = F.get("osup/@" + k.split("@")[1]);
     if (supD || (sup && sup.why !== "replied")) { touch(l.id, x => ({ status: sup && sup.why === "bounced" ? "bounced" : "unsub", laterAt: null, pending: null, hist: hist(x, "On the never-email list: the check-in wasn't sent") })); return skip(m, "On the never-email list"), "skip"; }
     if (!F.patch("omsg/" + m.id, { status: "sending", updatedAt: new Date().toISOString() }, ["status", "updatedAt"], m._t)) return "skip";
@@ -15251,7 +15267,7 @@ function orImpRows() {
     o.type = I.type !== "auto" ? I.type : guess || "Other commercial";
     if (tx && !OR_TYPES.includes(tx)) o.extra["Type in the file"] = tx.slice(0, 120);
     const issues = [], k = o.email, bad = ORC.emailIssue(k); if (bad) issues.push(bad);
-    if (!bad) { if (ORC.BLOCKED.test(k) || /kylemont/i.test([o.business, o.address, o.notes].join(" "))) issues.push("blocked"); if (sup[k] || sup["@" + k.split("@")[1]]) issues.push("suppressed"); if (crm[k]) issues.push("in_crm"); if (ORC.ROLE.test(k)) issues.push("role"); }
+    if (!bad) { if (ORC.BLOCKED.test(k) || gicNo().word([o.business, o.address, o.notes].join(" "))) issues.push("blocked"); if (sup[k] || sup["@" + k.split("@")[1]]) issues.push("suppressed"); if (crm[k]) issues.push("in_crm"); if (ORC.ROLE.test(k)) issues.push("role"); }
     if (!o.business) issues.push("missing_business");
     o.issues = issues; o.skip = k && (have[k] ? "have" : inFile[k] ? "dup" : ""); if (k) inFile[k] = 1;
     out.push(o);
@@ -15421,7 +15437,7 @@ async function orTplSave() {
   orTplRead(); const name = $("#ot-name").value.trim(), msg = $("#ot-msg");
   const steps = OR.tedit.steps.map((s, i) => ({ thread: i === 0 ? "new" : s.thread === "new" ? "new" : "same", subject: String(s.subject || "").trim(), body: String(s.body || "").trim(), alts: (s.alts || []).filter(a => String(a.body || "").trim()) }));
   const all = steps.map(s => [s.subject, s.body].concat(s.alts.map(a => a.subject + " " + a.body)).join(" ")).join(" ");
-  const bad = !name ? "Give it a name." : steps.some((s, i) => !s.body || ((i === 0 || s.thread === "new") && !s.subject)) ? "Every email needs words, and a new conversation needs a subject." : ORC.BANNED.test(all) ? "Take out links, the website, “follow up” and Kylemont: those never go in outreach emails." : "";
+  const bad = !name ? "Give it a name." : steps.some((s, i) => !s.body || ((i === 0 || s.thread === "new") && !s.subject)) ? "Every email needs words, and a new conversation needs a subject." : ORC.BANNED.test(all) ? "Take out links, the website, “follow up” and the job you never mention: those never go in outreach emails." : "";
   if (bad) { msg.textContent = bad; return; }
   const doc = { kind: "otpl", name, forType: $("#ot-type").value, focus: $("#ot-focus").value.trim(), focusShort: $("#ot-fs").value.trim(), people: (($("#ot-people") || {}).value || "").trim(), steps, updatedAt: orNow() };
   const id = OR.tedit.id || orId("tpl");
@@ -15625,6 +15641,8 @@ ${outreachEngine.toString()}
 ${outreachCore.toString()}
 
 ${fsKit.toString()}
+
+${gicNo.toString()}
 `;
 const OR_MANIFEST = JSON.stringify({ timeZone: "America/New_York", runtimeVersion: "V8", exceptionLogging: "STACKDRIVER",
   dependencies: { enabledAdvancedServices: [{ userSymbol: "Gmail", serviceId: "gmail", version: "v1" }, { userSymbol: "Calendar", serviceId: "calendar", version: "v3" }] },
