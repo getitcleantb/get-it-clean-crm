@@ -14114,17 +14114,18 @@ function outreachCore(parts) {
     if (m === 9 && wd === 1 && d <= 7) return true;
     return m === 11 && ((wd === 4 && d >= 22 && d <= 28) || (wd === 5 && d >= 23 && d <= 29));
   }
-  const DEF = { sending: false, mode: "approve", dailyLimit: 100, warmup: true, maxGmailDay: 200, days: [1, 2, 3, 4, 5], start: "08:30", end: "16:30", bouncePause: 5, ai: true, notifyEmail: true, unsubLink: true, autoLater: false };
-  const conf = (s) => { const o = {}; Object.keys(DEF).forEach(k => { o[k] = s && s[k] !== undefined && s[k] !== null && s[k] !== "" ? s[k] : DEF[k]; }); o.dailyLimit = Math.max(1, Math.min(300, Math.round(+o.dailyLimit) || DEF.dailyLimit)); o.maxGmailDay = Math.max(10, Math.min(450, Math.round(+o.maxGmailDay) || DEF.maxGmailDay)); if (!/^\d\d:\d\d$/.test(o.start)) o.start = DEF.start; if (!/^\d\d:\d\d$/.test(o.end) || o.end <= o.start) o.end = DEF.end; if (!Array.isArray(o.days) || !o.days.length) o.days = DEF.days.slice(); return o; };
+  const DEF = { sending: false, mode: "approve", dailyLimit: 100, warmup: true, maxGmailDay: 200, days: [1, 2, 3, 4, 5], start: "08:30", end: "16:30", bouncePause: 5, ai: true, notifyEmail: true, unsubLink: true, autoLater: false, sendFrom: "", warmStart: 10 };
+  const conf = (s) => { const o = {}; Object.keys(DEF).forEach(k => { o[k] = s && s[k] !== undefined && s[k] !== null && s[k] !== "" ? s[k] : DEF[k]; }); o.dailyLimit = Math.max(1, Math.min(300, Math.round(+o.dailyLimit) || DEF.dailyLimit)); o.maxGmailDay = Math.max(10, Math.min(450, Math.round(+o.maxGmailDay) || DEF.maxGmailDay)); o.sendFrom = String(o.sendFrom || "").trim().toLowerCase(); o.warmStart = Math.max(5, Math.min(50, Math.round(+o.warmStart) || 10)); if (!/^\d\d:\d\d$/.test(o.start)) o.start = DEF.start; if (!/^\d\d:\d\d$/.test(o.end) || o.end <= o.start) o.end = DEF.end; if (!Array.isArray(o.days) || !o.days.length) o.days = DEF.days.slice(); return o; };
   const sendDay = (ymd, s) => s.days.indexOf(dow(ymd)) >= 0 && !holiday(ymd);
   const inHours = (t, s) => { const day = ymdOf(t); return sendDay(day, s) && t >= at(day, s.start) && t < at(day, s.end); };
   // the first send-day morning on or after a day
   function sendDayFrom(ymd, s) { let d = ymd; for (let i = 0; i < 30 && !sendDay(d, s); i++) d = addD(d, 1); return d; }
   // a new Gmail connection starts slow and builds up (Gmail watches how a sender ramps up): by days sending so far
   const WARM = [10, 10, 15, 15, 20, 20, 25, 30, 30, 35, 35, 40, 40, 45, 50, 50, 55, 60, 60, 65, 70, 70, 75, 80, 85, 90, 95, 100];
-  const warmLimit = (dayN) => dayN < WARM.length ? WARM[Math.max(0, dayN)] : 100 + (dayN - WARM.length + 1) * 5;
+  // (a new sending address can start higher: elias 2026-12-17, his domain email at about 20 a day)
+  const warmLimit = (dayN, from) => { const n = Math.max(0, dayN || 0) + Math.max(0, WARM.findIndex(v => v >= (from || 10))); return n < WARM.length ? WARM[n] : 100 + (n - WARM.length + 1) * 5; };
   // how many outreach emails may go today: the owner's daily limit, held lower while warming up
-  const todayLimit = (s, sendDays) => s.warmup ? Math.min(s.dailyLimit, warmLimit(sendDays || 0)) : s.dailyLimit;
+  const todayLimit = (s, sendDays) => s.warmup ? Math.min(s.dailyLimit, warmLimit(sendDays || 0, s.warmStart)) : s.dailyLimit;
   // the wait before the next email: the day's open hours spread over what's left to send, between 3 and 30 minutes,
   // never the same twice (r is a random number 0-1)
   function gapMin(s, leftToday, r) {
@@ -14296,6 +14297,12 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
     return html.replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div)>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'").replace(/&quot;/g, '"');
   }
   const fromMe = (m) => addrOf(hdr(m, "From")) === me();
+  // a conversation in this mailbox, or null when it lives in another account's mailbox (elias 2026-12-17: outreach can
+  // send from his domain email while the earlier emails went from his Gmail; each script only sees its own mail)
+  function ownThread(l, tid) {
+    if (!tid || (l.from && l.from !== me())) return null;
+    try { return G.thread(tid); } catch (e) { if (/not found|404/i.test(String(e && e.message || e))) return null; throw e; }
+  }
   // the owner's Gmail signature (the default one), looked up once a day
   function signature(st) {
     if (st.sig && st.sig.at && Date.now() - Date.parse(st.sig.at) < DAY) return st.sig;
@@ -14603,6 +14610,7 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
     if (!F.patch("omsg/" + m.id, { status: "sending", updatedAt: new Date().toISOString() }, ["status", "updatedAt"], m._t)) return "skip";
     const back = (why) => F.patch("omsg/" + m.id, { status: "approved", why: why || "", updatedAt: new Date().toISOString() }, ["status", "why", "updatedAt"]);
     const stopLead = (status, why) => { touch(l.id, x => ({ status: status, nextAt: null, pending: null, hist: hist(x, why) })); F.patch("omsg/" + m.id, { status: "skipped", why: why, updatedAt: new Date().toISOString() }, ["status", "why", "updatedAt"]); return "skip"; };
+    let here = false;
     try {
       if (m.step === 0) {
         // one first email per address, ever: anyone this Gmail has emailed or heard from before is left out
@@ -14610,7 +14618,8 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
       } else {
         // the last check before a reminder: anything they wrote in the conversation that wasn't read yet
         for (const tid of (l.threads || []).slice(-2)) {
-          const th = G.thread(tid);
+          const th = ownThread(l, tid); if (!th) continue;
+          if (tid === l.threadId) here = true;
           for (const x of (th.messages || [])) {
             if (fromMe(x) || (l.msgIds || []).indexOf(x.id) >= 0) continue;
             const full = G.get(x.id, "full");
@@ -14625,8 +14634,8 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
           return stopLead(est ? "estimate" : l.status === "scheduled" ? "contacted" : l.status, "You emailed them yourself, so the automatic emails stopped");
         }
       }
-      const same = m.thread === "same" && l.threadId && l.lastMid;
-      const subject = same ? (/^re:/i.test(l.subject0 || "") ? l.subject0 : "Re: " + (l.subject0 || "")) : m.subject;
+      const same = m.thread === "same" && l.threadId && l.lastMid && here;
+      const subject = same ? (/^re:/i.test(l.subject0 || "") ? l.subject0 : "Re: " + (l.subject0 || "")) : (m.subject || String(l.subject0 || "").replace(/^re:\s*/i, "") || "Exterior cleaning for " + (l.business || "your property"));
       const raw = mime({ to: k, subject: subject, body: m.body, unsub: unsubFor(l, s), inReplyTo: same ? l.lastMid : "", refs: same ? (l.refs || l.lastMid) : "" }, st);
       const res = G.send(raw, same ? l.threadId : "");
       let mid = ""; try { mid = hdr(G.get(res.id, "metadata", ["Message-ID"]), "Message-ID"); } catch (e) {}
@@ -14636,7 +14645,7 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
         const first = m.step === 0 ? C.ymdOf(now) : (x.firstDay || C.ymdOf(now)), next = m.step + 1;
         const nd = C.stepDay(first, days, next, s);
         const threads = (x.threads || []).filter(t => t !== res.threadId).concat([res.threadId]).slice(-6);
-        return { step: next, firstDay: first, sent: (+x.sent || 0) + 1, lastSentAt: nowIso, lastSubject: subject, threadId: res.threadId, threads: threads, lastMid: mid || x.lastMid || "",
+        return { from: me(), step: next, firstDay: first, sent: (+x.sent || 0) + 1, lastSentAt: nowIso, lastSubject: subject, threadId: res.threadId, threads: threads, lastMid: mid || x.lastMid || "",
           refs: same ? cut(((x.refs || x.lastMid || "") + " " + mid).trim(), 900) : mid, subject0: same ? x.subject0 : subject, msgIds: (x.msgIds || []).concat([res.id]).slice(-20),
           pending: null, nextAt: nd ? C.at(nd, s.start).toISOString() : null, done: !nd, status: nd ? "scheduled" : "contacted", hist: hist(x, "Email " + (m.step + 1) + " sent: " + subject) };
       });
@@ -14669,9 +14678,8 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
     if (!F.patch("omsg/" + m.id, { status: "sending", updatedAt: new Date().toISOString() }, ["status", "updatedAt"], m._t)) return "skip";
     try {
       // anything they wrote since that wasn't read yet: they're talking again, so the owner answers that instead
-      const tid = lt.threadId || l.threadId;
-      if (tid) {
-        const th = G.thread(tid);
+      const th = ownThread(l, lt.threadId || l.threadId), tid = th ? (lt.threadId || l.threadId) : "";
+      if (th) {
         for (const x of (th.messages || [])) {
           if (fromMe(x) || (l.msgIds || []).indexOf(x.id) >= 0) continue;
           const full = G.get(x.id, "full");
@@ -14679,12 +14687,13 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
         }
       }
       const l2 = F.get("olead/" + l.id); if (!l2 || l2.status !== "later" || l2.pending !== m.id) return F.patch("omsg/" + m.id, { status: "skipped", why: "They wrote back", updatedAt: new Date().toISOString() }, ["status", "why", "updatedAt"]), "skip";
-      const raw = mime({ to: k, subject: m.subject, body: m.body, unsub: unsubFor(l, s), inReplyTo: lt.mid || "", refs: lt.mid || "" }, st);
+      const subj = tid ? m.subject : String(m.subject || "").replace(/^re:\s*/i, "");
+      const raw = mime({ to: k, subject: subj, body: m.body, unsub: unsubFor(l, s), inReplyTo: tid ? lt.mid || "" : "", refs: tid ? lt.mid || "" : "" }, st);
       const res = G.send(raw, tid || "");
       let mid = ""; try { mid = hdr(G.get(res.id, "metadata", ["Message-ID"]), "Message-ID"); } catch (e) {}
       const nowIso = new Date().toISOString();
       F.patch("omsg/" + m.id, { status: "sent", sentAt: nowIso, gmailId: res.id, threadId: res.threadId, sentSubject: m.subject, updatedAt: nowIso }, ["status", "sentAt", "gmailId", "threadId", "sentSubject", "updatedAt"]);
-      touch(l.id, x => ({ status: "contacted", pending: null, laterAt: null, later: Object.assign({}, x.later || {}, { status: "sent", sentAt: nowIso }), sent: (+x.sent || 0) + 1, lastSentAt: nowIso, lastSubject: m.subject,
+      touch(l.id, x => ({ from: me(), status: "contacted", pending: null, laterAt: null, later: Object.assign({}, x.later || {}, { status: "sent", sentAt: nowIso }), sent: (+x.sent || 0) + 1, lastSentAt: nowIso, lastSubject: m.subject,
         threadId: res.threadId, threads: (x.threads || []).filter(t => t !== res.threadId).concat([res.threadId]).slice(-6), lastMid: mid || x.lastMid || "", msgIds: (x.msgIds || []).concat([res.id]).slice(-20), hist: hist(x, "Check-in email sent (the day you picked): " + m.subject) }));
       bump(C.ymdOf(now), "sent"); st.sent = (+st.sent || 0) + 1; st.gmN = (+st.gmN || 0) + 1;
       if (st.lastSendDay !== C.ymdOf(now)) { st.lastSendDay = C.ymdOf(now); st.sendDays = (+st.sendDays || 0) + 1; }
@@ -14714,18 +14723,24 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
   // ---- each run ----
   function tick(force) {
     const lock = LockService.getScriptLock(); if (!lock.tryLock(force ? 30000 : 1000)) return "busy";
-    const now = new Date(), st = prop("st", {}); st.lastError = ""; let out = "ok";
+    const now = new Date(), st = prop("st", {}); st.lastError = ""; let out = "ok", home = null, sender = false;
     let s = C.conf({}), cfg = {};
     try {
+      const run0 = F.get("settings/outreach-run"); home = !run0 || !run0.account || run0.account === me();
       cfg = F.get("settings/outreach") || {}; s = C.conf(cfg);
       const vac = F.get("settings/blast-pause"), vacation = !!(vac && vac.kind === "pause" && vac.on);
       const day = C.ymdOf(now); if (st.day !== day) { st.day = day; st.sent = 0; }
+      // two scripts can run (elias 2026-12-17): the first one (his Gmail, which also carries the CRM's Gmail and calendar)
+      // and one in his domain email. Both read their replies; only the one picked under Send from writes and sends, and
+      // the first one checks new addresses against its mailbox (the sender checks its own again before a first email).
+      sender = s.sendFrom ? s.sendFrom === me() : home;
       scan(st, now, s);
-      precheck(st);
+      if (home) precheck(st);
       health(st, s, cfg);
       const limit = C.todayLimit(s, st.sendDays || 0), left = Math.max(0, limit - (+st.sent || 0));
-      if (!vacation) { prepare(st, now, s, left || limit); prepareLater(now, s); }
-      if (!s.sending) out = "off";
+      if (!vacation && sender) { prepare(st, now, s, left || limit); prepareLater(now, s); }
+      if (!sender) out = "standby";
+      else if (!s.sending) out = "off";
       else if (vacation) out = "vacation";
       else if (st.pause) out = "paused";
       else if (!C.inHours(now, s)) out = "closed";
@@ -14737,9 +14752,9 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
         if (out === "sent") st.nextSendAt = new Date(now.getTime() + C.gapMin(s, left - 1, Math.random()) * 60000).toISOString();
       }
     } catch (e) { st.lastError = cut(e && e.message || e, 300); out = "error"; console.error(e); }
-    try {
-      F.put("settings/outreach-run", { kind: "outreachrun", version: VERSION, account: me(), lastRun: now.toISOString(), last: out, lastError: st.lastError || "", day: st.day || "", sentToday: +st.sent || 0,
-        limitToday: C.todayLimit(s, st.sendDays || 0), sendDays: +st.sendDays || 0, gmailToday: +st.gmN || 0, nextSendAt: st.nextSendAt || "", pause: st.pause || null, webUrl: webUrl(), relay: true, ai: st.ai || "", scanAt: st.scanAt || "" });
+    if (home !== null) try {
+      F.put(home ? "settings/outreach-run" : "settings/outreach-send", { kind: "outreachrun", version: VERSION, account: me(), sender: sender, lastRun: now.toISOString(), last: out, lastError: st.lastError || "", day: st.day || "", sentToday: +st.sent || 0,
+        limitToday: C.todayLimit(s, st.sendDays || 0), sendDays: +st.sendDays || 0, gmailToday: +st.gmN || 0, nextSendAt: st.nextSendAt || "", pause: st.pause || null, webUrl: webUrl(), relay: home, ai: st.ai || "", scanAt: st.scanAt || "" });
     } catch (e) { console.error(e); }
     setProp("st", st); lock.releaseLock();
     return out;
@@ -14875,7 +14890,7 @@ const OR_ANSWERS = {
   coi: "Hi {first},\n\nAbsolutely. I've attached our certificate of insurance and W-9. Let me know a good day to come take a look and I'll put together a free estimate.\n\nThank you,"
 };
 // ---- the Outreach page (owner only) ----
-const OR_VERSION = 5;
+const OR_VERSION = 6;
 const OR_PARTS = (t) => { const o = {}; new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }).formatToParts(t).forEach(p => { if (p.type !== "literal") o[p.type] = +p.value; }); return { y: o.year, m: o.month, d: o.day, h: o.hour === 24 ? 0 : o.hour, mi: o.minute }; };
 const ORC = outreachCore(OR_PARTS);
 const OR_STATUS = [["new", "New Lead"], ["ready", "Ready to Contact"], ["contacted", "Contacted"], ["scheduled", "Follow-Up Scheduled"], ["replied", "Replied"], ["later", "Check Back Later"], ["interested", "Interested"], ["quote", "Quote Requested"], ["estimate", "Estimate Sent"], ["won", "Won"], ["lost", "Lost"], ["notint", "Not Interested"], ["unsub", "Unsubscribed"], ["bounced", "Bounced"]];
@@ -14891,7 +14906,7 @@ const OR_ISSUE = { missing_email: "No email", invalid_email: "Bad email", typo: 
 const OR_HARD = ["missing_email", "invalid_email", "typo", "no_mx", "blocked", "suppressed", "emailed_before", "in_crm"];
 const OR_KIND = { interested: ["Interested", "s-paid"], quote: ["Quote request", "s-paid"], later: ["Contact later", "s-followup"], notnow: ["Not right now", "s-followup"], replied: ["Replied", "s-selling"], notint: ["Not interested", "s-lost"], unsub: ["Opted out", "s-lost"], bounce: ["Bounced", "s-lost"], ooo: ["Out of office", ""], auto: ["Automatic reply", ""] };
 const OR_TABS = [["dash", "Dashboard"], ["leads", "Leads"], ["camps", "Campaigns"], ["tpls", "Email templates"], ["approve", "Approve"], ["inbox", "Inbox"], ["stats", "Analytics"], ["settings", "Settings"]];
-const OR = { on: false, err: "", tab: "dash", leads: [], camps: [], tpls: [], msgs: [], reps: [], stats: [], sup: [], cfg: null, run: null, loaded: {}, lf: { q: "", st: "all", camp: "all", type: "all", issue: "all", page: 0 }, sel: new Set(), imp: null, rf: "need", sure: "", busy: false, apPage: 0 };
+const OR = { on: false, err: "", tab: "dash", leads: [], camps: [], tpls: [], msgs: [], reps: [], stats: [], sup: [], cfg: null, run: null, send: null, loaded: {}, lf: { q: "", st: "all", camp: "all", type: "all", issue: "all", page: 0 }, sel: new Set(), imp: null, rf: "need", sure: "", busy: false, apPage: 0 };
 const orOwner = () => !!(STANDALONE && window.GIC && window.GIC.me && (window.GIC.me() || {}).isOwner);
 const orCfg = () => ORC.conf(OR.cfg || {});
 const orLead = (id) => OR.leads.find(l => l.id === id);
@@ -14916,6 +14931,14 @@ function orListen() {
   sub("olead", "leads"); sub("ocamp", "camps"); sub("otpl", "tpls"); sub("omsg", "msgs"); sub("oreply", "reps"); sub("ostat", "stats"); sub("osup", "sup");
   S.db.doc("settings/outreach").onSnapshot(d => { OR.cfg = d.exists ? d.data() : {}; OR.loaded.cfg = true; orSeed(); if (S.view === "outreach" && !(OR.tab === "settings" && OR.dirty)) schedule(); }, fail);
   S.db.doc("settings/outreach-run").onSnapshot(d => { OR.run = d.exists ? d.data() : null; if (S.view === "outreach") schedule(); }, () => {});
+  S.db.doc("settings/outreach-send").onSnapshot(d => { OR.send = d.exists ? d.data() : null; if (S.view === "outreach") schedule(); }, () => {});
+}
+// the check-in of the script that sends: the first one (his Gmail), or the one in the account picked under Send from
+// (elias 2026-12-17: his domain email). null while that account's script hasn't checked in.
+function orRun() {
+  const f = orCfg().sendFrom;
+  if (!f) return OR.run;
+  return [OR.run, OR.send].find(r => r && r.account === f) || null;
 }
 // the starter templates, written the first time Outreach opens (never again once they've been there, so a deleted one stays deleted)
 let orSeeding = false;
@@ -14938,19 +14961,20 @@ VIEWS.outreach = () => {
 };
 // how the sender is doing, on every tab
 function orState() {
-  const r = OR.run, s = orCfg(), vac = typeof vacOn === "function" && vacOn();
+  const r = orRun(), s = orCfg(), vac = typeof vacOn === "function" && vacOn();
   if (!r) return { k: "none" };
   const age = Date.now() - Date.parse(r.lastRun || 0);
   if (age > 25 * 60000) return { k: "stale", age };
-  if (r.version < OR_VERSION) return { k: "old" };
+  if (r.version < OR_VERSION || (OR.run && OR.run.version < OR_VERSION)) return { k: "old" };
   if (r.pause) return { k: "paused" };
   if (!s.sending) return { k: "off" };
   if (vac) return { k: "vacation" };
   return { k: "on" };
 }
 function orBanner() {
-  const st = orState(), r = OR.run || {}, s = orCfg();
+  const st = orState(), r = orRun() || {}, s = orCfg();
   const go = (txt) => `<button class="btn sm" data-oa="tab" data-k="settings">${txt}</button>`;
+  if (st.k === "none" && s.sendFrom) return `<div class="banner warn spread"><span>Outreach is set to send from ${esc(s.sendFrom)}, but the script in that account hasn't checked in yet, so nothing is sent.</span>${go("Settings")}</div>`;
   if (st.k === "none") return `<div class="banner warn spread"><span>The sender isn't set up yet, so nothing is sent or read. It's a one-time step on a computer.</span>${go("Set it up")}</div>`;
   if (st.k === "stale") return `<div class="banner warn spread"><span>The sender hasn't checked in since ${esc(orWhen(r.lastRun))}. Check its timer at script.google.com.</span>${go("Help")}</div>`;
   if (st.k === "old") return `<div class="banner warn spread"><span>The sender needs its new code.</span>${go("Update it")}</div>`;
@@ -15427,19 +15451,21 @@ function orExport(ls, name) {
 // ---- Settings ----
 const OR_DAYN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 function orSettingsTab() {
-  const s = orCfg(), r = OR.run || {}, st = orState(), cnt = (OR.sup || []).length;
+  const s = orCfg(), r = orRun() || {}, st = orState(), cnt = (OR.sup || []).length;
+  const accts = [OR.run, OR.send].filter(x => x && x.account), from = s.sendFrom || (OR.run && OR.run.account) || "";
   const pill = { none: ["s-lost", "Not set up"], stale: ["due", "Not checking in"], old: ["due", "Needs new code"], paused: ["due", "Paused"], off: ["s-scheduled", "Set up"], vacation: ["s-scheduled", "Set up"], on: ["s-scheduled", "On"] }[st.k];
   const step = (n, title, body) => `<div class="tpl"><b>${n}. ${title}</b>${body}</div>`;
   const warm = ORC.todayLimit(s, r.sendDays || 0);
   return `<section class="panel"><div class="panel-h"><h2>Sending</h2><span class="pill ${s.sending ? "s-scheduled" : "s-lost"}">${s.sending ? "On" : "Off"}</span></div>
-      <p class="note">${s.sending ? "Approved emails go out from your Gmail in business hours." : "Nothing is sent while this is off. Emails are still written for you to check, and replies are still read."}</p>
+      <p class="note">${s.sending ? `Approved emails go out from ${esc(from || "your Gmail")} in business hours.` : "Nothing is sent while this is off. Emails are still written for you to check, and replies are still read."}</p>
       <div class="row"><button class="btn ${s.sending ? "" : "primary"}" data-oa="send-toggle">${s.sending ? "Turn sending off" : OR.sure === "send-on" ? "Tap again: turn sending on" : "Turn sending on"}</button></div>
       <div class="tpl"><b>Approve first, or automatic</b><p class="note">${s.mode === "approve" ? "<b>Approve first</b> (now): every email waits under Approve for your OK." : "<b>Automatic</b> (now): emails go out on their own, without waiting for you."}</p><div class="row"><button class="btn sm" data-oa="mode-toggle">${s.mode === "approve" ? (OR.sure === "mode-auto" ? "Tap again: send automatically" : "Switch to automatic") : "Switch back to approve first"}</button></div></div>
     </section>
     <section class="panel"><div class="panel-h"><h2>Limits and hours</h2></div><div class="form" data-keep>
       <label class="f">Most outreach emails a day<input type="number" id="os-limit" min="1" max="300" value="${s.dailyLimit}"></label>
       <label class="f">Most emails from this Gmail a day (all email)<input type="number" id="os-gmax" min="10" max="450" value="${s.maxGmailDay}"></label>
-      <label class="check full"><input type="checkbox" id="os-warm" ${s.warmup ? "checked" : ""}> Warm up: start at 10 a day and build up over about 6 weeks (recommended for a Gmail that hasn't sent this much before). Today's limit: <b>${warm}</b>.</label>
+      <label class="check full"><input type="checkbox" id="os-warm" ${s.warmup ? "checked" : ""}> Warm up: start low and build up over a few weeks (recommended for an address that hasn't sent this much before). Today's limit: <b>${warm}</b>.</label>
+      <label class="f">Warm-up starts at (a day)<input type="number" id="os-wstart" min="5" max="50" value="${s.warmStart}"></label>
       <label class="f">Start sending at<input type="time" id="os-start" value="${esc(s.start)}"></label>
       <label class="f">Stop sending at<input type="time" id="os-end" value="${esc(s.end)}"></label>
       <div class="f full">Days<div class="row" style="flex-wrap:wrap">${OR_DAYN.map((d, i) => `<label class="check"><input type="checkbox" data-os-day="${i}" ${s.days.includes(i) ? "checked" : ""}> ${d}</label>`).join("")}</div></div>
@@ -15452,7 +15478,8 @@ function orSettingsTab() {
     <div class="row"><button class="btn primary" data-oa="os-save">Save</button></div></section>
     <section class="panel"><div class="panel-h"><h2>The sender</h2><span class="pill ${pill[0]}">${pill[1]}</span></div>
       <p class="note">Outreach sends and reads email through a small Google script in your Google account, on Google's servers, so it keeps going with the CRM and your computer closed. It never uses the CRM's Gmail connection, so it doesn't disconnect. Set it up once, on a computer.</p>
-      ${r.lastRun ? `<p class="note">Running as <b>${esc(r.account || "")}</b>. Last check ${esc(orWhen(r.lastRun))}.${r.webUrl ? " Unsubscribe link: on." : ""}${r.lastError ? ` <span class="pill due">Last problem</span> ${esc(r.lastError)}` : ""}${r.ai && /error/.test(r.ai) ? ` AI: ${esc(r.ai)}` : ""}</p>` : ""}
+      ${accts.map(a => `<p class="note">Script in <b>${esc(a.account)}</b>${a.account === from ? " (sends)" : " (reads its replies)"}. Last check ${esc(orWhen(a.lastRun))}.${a.version < OR_VERSION ? ` <span class="pill due">Needs new code</span>` : ""}${a.webUrl ? " Unsubscribe link: on." : ""}${a.lastError ? ` <span class="pill due">Last problem</span> ${esc(a.lastError)}` : ""}${a.ai && /error/.test(a.ai) ? ` AI: ${esc(a.ai)}` : ""}</p>`).join("")}
+      ${accts.length ? `<div class="tpl"><b>Send from</b><p class="note">The account the outreach emails come from. Each script still reads the replies that come to its own inbox, so nobody who answers gets another email.</p><div class="row"><select id="os-from">${accts.map(a => `<option value="${esc(a.account)}" ${a.account === from ? "selected" : ""}>${esc(a.account)}</option>`).join("")}</select><button class="btn sm" data-oa="from-save">Send from this one</button></div></div>` : ""}
       ${step(1, "Update your database rules", `<p class="note">Open <a href="https://console.firebase.google.com/project/${esc(((window.GIC_CONFIG || {}).firebase || {}).projectId || "")}/firestore/rules" target="_blank" rel="noopener">Firestore rules</a>, paste these over what's there, and tap Publish. They keep Outreach owner-only.</p><div class="row"><button class="btn" data-oa="copy-rules">Copy the rules</button></div>`)}
       ${step(2, "Open a new Google Apps Script project", `<p class="note">Open <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com</a> signed in as <b>${esc(BUSINESS.email)}</b> (the Gmail emails come from). Name it “CRM outreach”.</p>`)}
       ${step(3, "Paste the code", `<p class="note">Select everything in Code.gs, delete it, and paste this in.</p><div class="row"><button class="btn" data-oa="copy-code">Copy the code</button></div>`)}
@@ -15460,6 +15487,7 @@ function orSettingsTab() {
       ${step(5, "Run setup once", `<p class="note">Save, pick <b>setup</b> next to Debug, tap <b>Run</b>. Google asks for access: pick your account, Advanced, Go to the project (unsafe), tick <b>Select all</b>, Continue. It runs every 5 minutes after that. Nothing is sent until you turn sending on above.</p>`)}
       ${step(6, "For the unsubscribe link (optional)", `<p class="note">Deploy > New deployment > the gear > <b>Web app</b>. Execute as: <b>Me</b>. Who has access: <b>Anyone</b>. Deploy. That page only does one thing: takes someone off your list. Replying “remove” always works too.</p>`)}
       ${step(7, "If you paste new code later", `<p class="note">Paste over the old code, save and run <b>setup</b> again (and Deploy > Manage deployments > edit > New version, if you did step 6).</p>`)}
+      ${step(8, "To send from another address (your domain email)", `<p class="note">In the <a href="https://console.firebase.google.com/project/${esc(((window.GIC_CONFIG || {}).firebase || {}).projectId || "")}/settings/iam" target="_blank" rel="noopener">Firebase console</a> (Users and permissions), add that Google account as <b>Firebase Admin</b>. Then do steps 2 to 6 again signed in as that account. Once it checks in, pick it under <b>Send from</b>. Its first emails warm up from the number above.</p>`)}
     </section>
     <section class="panel flush"><div class="panel-h"><h2>Never email <span class="count">${cnt}</span></h2></div>
       <p class="note pad">Nobody here is emailed by Outreach: people who opted out, bounced or wrote back, and anyone you add. Add a whole company with @company.com.</p>
@@ -15491,7 +15519,7 @@ const OR_MANIFEST = JSON.stringify({ timeZone: "America/New_York", runtimeVersio
 function orSettingsRead() {
   const v = (id) => ($("#" + id) || {}).value, c = (id) => !!($("#" + id) || {}).checked;
   const days = [...document.querySelectorAll("[data-os-day]")].filter(x => x.checked).map(x => +x.dataset.osDay);
-  return { dailyLimit: Math.max(1, Math.min(300, Math.round(+v("os-limit") || 0))), maxGmailDay: Math.max(10, Math.min(450, Math.round(+v("os-gmax") || 0))), warmup: c("os-warm"), start: v("os-start"), end: v("os-end"), days, bouncePause: Math.max(1, Math.min(20, +v("os-bounce") || 5)), ai: c("os-ai"), notifyEmail: c("os-notify"), unsubLink: c("os-unsub"), autoLater: c("os-later") };
+  return { dailyLimit: Math.max(1, Math.min(300, Math.round(+v("os-limit") || 0))), maxGmailDay: Math.max(10, Math.min(450, Math.round(+v("os-gmax") || 0))), warmup: c("os-warm"), warmStart: Math.max(5, Math.min(50, Math.round(+v("os-wstart") || 10))), start: v("os-start"), end: v("os-end"), days, bouncePause: Math.max(1, Math.min(20, +v("os-bounce") || 5)), ai: c("os-ai"), notifyEmail: c("os-notify"), unsubLink: c("os-unsub"), autoLater: c("os-later") };
 }
 
 // ---- taps ----
@@ -15587,6 +15615,14 @@ document.addEventListener("click", async (e) => {
         await orMany(ls, l => orUpd("olead", l.id, { issues: (l.issues || []).filter(x => x !== "suppressed").concat(["suppressed"]) })); toast("Added"); render(); break; }
       case "sup-del": { if (!orSure("sup-" + id)) { render(); break; } await orDel("osup", id); const ls = OR.leads.filter(l => id.startsWith("@") ? ORC.keyOf(l.email).endsWith(id) : ORC.keyOf(l.email) === id); await orMany(ls, l => orUpd("olead", l.id, { issues: (l.issues || []).filter(x => x !== "suppressed"), chk: 0 })); toast("Allowed again"); render(); break; }
       case "copy-code": await copy(orScript(), "Code"); break;
+      case "from-save": {
+        const v = String(($("#os-from") || {}).value || "").toLowerCase(), a = [OR.run, OR.send].find(x => x && x.account === v);
+        if (!a) break;
+        // an older script ignores Send from and would keep sending too
+        if ([OR.run, OR.send].some(x => x && x.version < OR_VERSION)) { toast("First paste the new code in every script (step 7), then pick the sender.", 6000); break; }
+        await orUpd("settings", "outreach", { kind: "outreach", sendFrom: OR.run && v === OR.run.account ? "" : v });
+        toast(`Outreach emails now go from ${v}.`); render(); break;
+      }
       case "copy-manifest": await copy(OR_MANIFEST, "Settings"); break;
       case "copy-rules": { try { const r = await fetch("firestore.rules", { cache: "no-store" }); await copy(await r.text(), "Rules"); } catch (err) { toast("Couldn't load the rules. Check your connection."); } break; }
     }
