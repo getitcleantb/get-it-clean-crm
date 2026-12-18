@@ -14414,7 +14414,8 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
     if (ctx && ctx.home === false) mailPush(meta, tid, kind, now, ctx);
   }
   // a new email in the second account (elias 2026-12-18: his domain email, which he doesn't watch yet): "Email from
-  // <name>" on his phone for anything a person wrote. Not for newsletters, automatic replies, bounces or remove requests,
+  // <name>" on his phone for anything a person wrote that lands in the inbox. Not for newsletters, automatic replies,
+  // bounces or remove requests, mail his Gmail filters move out of the inbox,
   // and not for an interested answer to outreach (that one already comes as its own notification).
   const NOT_PERSON = /no-?reply|do-?not-?reply|mailer-daemon|postmaster|^(notifications?|notify|alerts?|bounces?|news|newsletters?|updates?|marketing|calendar-notification)@/i;
   const unesc = (t) => String(t || "").replace(/&#(\d+);/g, (x, n) => String.fromCharCode(+n)).replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
@@ -14422,7 +14423,8 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
     if (kind && (C.HOT(kind) || /^(bounce|ooo|auto|unsub)$/.test(kind))) return;
     const h = (k) => hdr(meta, k).trim(), from = h("From"), addr = addrOf(from);
     if (!addr || NOT_PERSON.test(addr)) return;
-    if ((meta.labelIds || []).some(x => /^(SPAM|TRASH|CATEGORY_PROMOTIONS|CATEGORY_SOCIAL|CATEGORY_FORUMS)$/.test(x))) return;
+    const labels = meta.labelIds || []; // only what lands in the inbox: his Gmail filters that skip the inbox are kept
+    if ((labels.length && labels.indexOf("INBOX") < 0) || labels.some(x => /^(SPAM|TRASH|CATEGORY_PROMOTIONS|CATEGORY_SOCIAL|CATEGORY_FORUMS)$/.test(x))) return;
     if ((h("Auto-Submitted") && !/^no$/i.test(h("Auto-Submitted"))) || h("X-Autoreply") || h("X-Autorespond") || /^(bulk|list|junk|auto_reply)$/i.test(h("Precedence")) || h("List-Unsubscribe") || h("List-Id")) return;
     const subj = h("Subject"), snip = unesc(meta.snippet).replace(/\s+/g, " ").trim();
     if (!kind && /^(bounce|ooo|auto)$/.test(C.classify({ from: from, subject: subj, body: snip, headers: {} }).kind)) return;
