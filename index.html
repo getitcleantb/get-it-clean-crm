@@ -8353,7 +8353,7 @@ function ibGo(id, leadId) {
 // with "Reply STOP to opt out." Blasts only send 8 AM to 8 PM Eastern (Florida's limits), and none in vacation mode.
 const TX_ON = () => STANDALONE && !!window.GIC;
 // 3: appointment reminders and re-clean texts (autotext.js). Texting works with 2; only the automatic texts need 3.
-const TEXT_SENDER_VERSION = 39, TEXT_SENDER_MIN = 2;
+const TEXT_SENDER_VERSION = 40, TEXT_SENDER_MIN = 2;
 const TX_STOP_LINE = "Reply STOP to opt out.";
 const TX_MAX = 1500; // characters in one text (Quo takes 1,600)
 S.texts = []; S.textBlasts = []; S.textRuns = {}; S.textSender = null; S.textOut = {}; S.textKey = null; S.textRulesOk = null;
@@ -8846,7 +8846,7 @@ if (TX_ON()) {
       <label class="f">Service<select id="tx-provider" aria-label="Texting service"><option value="quo" selected>Quo (formerly OpenPhone)</option></select></label>
       <p class="note">Texts go out from your Quo business number, and the answers come back into Email & Texts. A small script in your own Google account does the sending once a minute, so it keeps going when the CRM is closed and your Quo key stays off your crew's logins. Quo charges about 1¢ a text on top of your plan. Set it up once, on a computer.</p>
       ${st !== "none" ? `<p class="note">${s.number ? `Texting from <b>${esc(fmtPhone(s.number))}</b>. ` : ""}Last check ${esc(fmtWhen(new Date(s.lastRun)))}.${s.sentToday ? ` ${plural(s.sentToday, "text")} sent today.` : ""}${s.lastError ? ` <span class="pill due">Problem</span> ${esc(s.lastError)}` : ""}</p>${txBackfilling() ? `<p class="note">${esc(txBackfillNote())}</p>` : ""}` : ""}
-      ${st !== "none" && st !== "old" && (+s.version || 0) < TEXT_SENDER_VERSION ? `<div class="banner info">There's new code for the texting script. With it, Facebook leads go into New Meta leads on your pipeline and can get a second text the same day, and a customer can get a text asking for a Google review after you text them an invoice (off until you turn it on in Settings > Follow-ups). Texting keeps working with the code you have now. To get it, do steps 4 and 5 again with <b>both</b> buttons in step 4 (the code and the settings), and tap Allow if Google asks.</div>` : ""}
+      ${st !== "none" && st !== "old" && (+s.version || 0) < TEXT_SENDER_VERSION ? `<div class="banner info">There's new code for the texting script. With it, Facebook leads go into New Meta leads on your pipeline and can get a second text the same day, and a customer can get a text asking for a Google review after you text them an invoice (off until you turn it on in Settings > Follow-ups). It can also tell Meta how your Facebook leads turned out (off until you turn it on in Settings > Facebook leads). Texting keeps working with the code you have now. To get it, do steps 4 and 5 again with <b>both</b> buttons in step 4 (the code and the settings), and tap Allow if Google asks.</div>` : ""}
       ${step(1, `Get your Quo API key${done(k ? k.has : null)}`, `<p class="note">In Quo on a computer, open Settings, then <b>API</b>, then <b>Generate API key</b> (only the Quo account owner or an admin sees it). Name it CRM, copy it, and paste it here. Quo also has to finish your US carrier registration (10DLC) before texts can go out this way. That's under Settings in Quo too.</p>
         <div class="row"><input type="password" id="tx-key" placeholder="${k && k.has ? `Saved key ending in ${esc(k.last4)}` : "Paste the API key"}" autocomplete="off" spellcheck="false" style="flex:1 1 240px" aria-label="Quo API key"><button class="btn primary" data-act="tx-key-save">Save key</button>${k && k.has ? `<button class="btn ghost" data-act="tx-key-del">Remove</button>` : ""}</div>`)}
       ${step(2, `Update your database rules${done(S.textRulesOk)}`, `<p class="note">${S.textRulesOk ? "Your rules are up to date: only you can read the key or start text blasts." : `Open the <a href="https://console.firebase.google.com/project/${esc(pid)}/firestore/rules" target="_blank" rel="noopener">Firebase rules page</a>, select everything there, paste the new rules over it, and tap Publish. The key can't be saved until this is done. (The same rules cover email blasts and the links in invoice texts.)`}</p>${S.textRulesOk ? "" : `<div class="row"><button class="btn" data-act="tx-copy-rules">Copy the rules</button></div>`}`)}
@@ -10713,6 +10713,96 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     return skip ? "" : true;
   }
 
+  // ---- telling Meta how each Facebook lead turned out (version 40; elias, 2026-12-16) ----
+  // "Disposition all the leads ... so Meta could understand what leads are working for us." Meta's Conversions API for
+  // CRM: each Facebook / Instagram form lead's stage goes back to Meta under the lead's own id from the form (nothing
+  // about the person is sent: no name, phone or email), so the ads can be steered to people like the ones who book.
+  // Stages: Lead (the form came in), Contacted, Estimate booked, Sold (with the job's value), Not interested (Lost or do
+  // not contact), Wrong number. Each goes once, ever (leads/<id>.capi: lead, contacted, estimate, sold, lost, wrong ->
+  // when it went, or "no: why").
+  //   private/capikey      { kind: "capikey", token, dataset, savedAt, by }: from the CRM, never read back there
+  //   settings/blast-capi  { kind: "capi", on, onAt, offAt, by }: the switch (owner only); nothing goes while it's off
+  //   settings/blast-capist  the script's answer: { kind: "capist", ok, err, keyAt, n, last, version }
+  // It looks every 10 minutes at the leads saved since its last look (only those are read). Meta takes an update up to
+  // 7 days after it happened, so one older than that is passed over.
+  const CAPI_SRC = "Get It Clean CRM";
+  const CAPI_ON = ["contacted", "working", "estimate", "selling", "followup", "scheduled", "completed", "paid", "rebook"];
+  const CAPI_QUAL = ["estimate", "selling", "followup", "scheduled", "completed", "paid", "rebook"];
+  const CAPI_SOLD = ["scheduled", "completed", "paid", "rebook"];
+  // what Meta should know about this lead by now, in funnel order: [{ k, name, t (ms), value }]
+  function capiPlan(l, now) {
+    const fb = l && l.fb; if (!fb || fb.platform === "angi" || !/^\d{12,20}$/.test(String(fb.id || ""))) return [];
+    const born = Date.parse(fb.at || l.createdAt || "") || now.getTime(), upd = Math.min(now.getTime(), Math.max(Date.parse(l.updatedAt || "") || 0, born + 2000));
+    const s = String(l.stage || "meta"), out = [{ k: "lead", name: "Lead", t: Math.min(now.getTime(), born + 1000) }];
+    if (CAPI_ON.indexOf(s) >= 0) out.push({ k: "contacted", name: "Contacted", t: upd });
+    if (CAPI_QUAL.indexOf(s) >= 0) out.push({ k: "estimate", name: "Estimate booked", t: upd });
+    if (CAPI_SOLD.indexOf(s) >= 0) out.push(Object.assign({ k: "sold", name: "Sold", t: upd }, +l.value > 0 ? { value: Math.round(+l.value * 100) / 100 } : {}));
+    if (l.phoneBad) out.push({ k: "wrong", name: "Wrong number", t: upd });
+    else if (s === "lost" || l.dnc || l.crashOut) out.push({ k: "lost", name: "Not interested", t: upd });
+    return out;
+  }
+  function capiStatus(o) {
+    const doc = Object.assign({ kind: "capist", version: VERSION }, o), sig = JSON.stringify(doc);
+    if (prop("capisig", "") === sig) return;
+    F.put("settings/blast-capist", Object.assign({ at: new Date().toISOString() }, doc)); setProp("capisig", sig);
+  }
+  // one lead's updates in one call: { ok } or { err, kind } (kind as fbKind: token, limit, perm, retry, other)
+  function capiSend(kd, id, evs) {
+    const data = evs.map(e => Object.assign({ event_name: e.name, event_time: Math.floor(e.t / 1000), action_source: "system_generated", user_data: { lead_id: "#LEAD#" }, custom_data: Object.assign({ event_source: "crm", lead_event_source: CAPI_SRC }, e.value ? { value: e.value, currency: "USD" } : {}) }));
+    // Meta wants the lead's id as a number; it's too long for JavaScript's numbers, so it's written in as it is
+    const json = JSON.stringify(data).split('"#LEAD#"').join(id);
+    let r; try { r = UrlFetchApp.fetch(GRAPH + encodeURIComponent(kd.dataset) + "/events", { method: "post", payload: { data: json, access_token: kd.token }, muteHttpExceptions: true }); }
+    catch (e) { return { err: "No answer from Meta", kind: "retry" }; }
+    const code = r.getResponseCode(); let j = {}; try { j = JSON.parse(r.getContentText() || "{}"); } catch (e) {}
+    if (code < 300 && !j.error) return { ok: true };
+    const e = j.error || { code: code >= 500 ? 2 : -1, message: "error " + code }, c = +e.code || 0;
+    // a dataset that isn't there (or the key can't reach) is the setup's problem, not this lead's
+    const kind = c === 100 && /does not exist|missing permissions|cannot be loaded/i.test(String(e.message || "")) ? "perm" : code >= 500 ? "retry" : fbKind(e);
+    return { err: fbSaid(e, kd.token) || "error " + code, kind: kind };
+  }
+  function capi(st, now, force) {
+    if (!force && CACHE.get("capinx")) return;
+    CACHE.put("capinx", "1", 540);
+    const sw = F.get("settings/blast-capi"), on = !!(sw && sw.kind === "capi" && sw.on === true);
+    const c = F.get("private/meta") || {}, keyAt = String(c.capiAt || "");
+    if (!on || c.capiHas !== true) { if (prop("capisig", "") && !on) capiStatus({ ok: false, err: "", off: true, keyAt: keyAt, n: prop("capin", 0), last: prop("capilast", "") }); return; }
+    let kd = null; try { kd = JSON.parse(CACHE.get("capik") || "null"); } catch (e) {}
+    if (!kd || kd.keyAt !== keyAt) { const d = F.get("private/capikey") || {}; kd = { token: String(d.token || "").trim(), dataset: String(d.dataset || "").replace(/\s/g, ""), keyAt: keyAt }; CACHE.put("capik", JSON.stringify(kd), 21600); }
+    const say = (ok, err) => capiStatus({ ok: ok, err: err || "", keyAt: keyAt, n: prop("capin", 0), last: prop("capilast", "") });
+    if (!kd.token || !/^\d{5,25}$/.test(kd.dataset)) { say(false, "The dataset ID or the key is missing (Settings > Facebook leads)."); return; }
+    // a key Meta turned down isn't tried again until a new one is saved, or for 30 minutes
+    const hold = prop("capihold", null); if (hold && hold.keyAt === keyAt && Date.parse(hold.until) > now.getTime()) return;
+    const floor = new Date(now.getTime() - 7 * DAY + 3600000).toISOString();
+    let cur = String(prop("capicur", "") || ""); if (cur < floor) cur = floor;
+    const list = F.query("leads", [["updatedAt", "GREATER_THAN", cur]], 100, ["stage", "dnc", "crashOut", "phoneBad", "value", "fb", "capi", "createdAt", "updatedAt"], ["updatedAt", "ASCENDING"]);
+    let sent = 0, n = prop("capin", 0), last = prop("capilast", ""), trouble = "";
+    for (const l of list) {
+      const had = l.capi || {}, todo = capiPlan(l, now).filter(e => !(e.k in had));
+      if (todo.length) {
+        // Meta takes an update for up to 7 days: an older one is passed over, so it isn't tried again
+        const fresh = todo.filter(e => now.getTime() - e.t < 7 * DAY - 600000), old = todo.filter(e => fresh.indexOf(e) < 0), mark = {};
+        old.forEach(e => { mark[e.k] = "no: more than 7 days ago"; });
+        if (fresh.length) {
+          if (sent >= 30) break;
+          const r = capiSend(kd, String(l.fb.id), fresh); sent++;
+          if (r.err && (r.kind === "token" || r.kind === "perm" || r.kind === "limit" || r.kind === "retry")) {
+            trouble = r.err;
+            if (r.kind !== "retry") setProp("capihold", { keyAt: keyAt, until: new Date(now.getTime() + 30 * 60000).toISOString() });
+            say(false, r.kind === "token" ? "Meta didn't accept the key. Make a new one in Events Manager and paste it in Settings > Facebook leads. Meta said: " + r.err : r.kind === "perm" ? "Meta didn't let the key send to that dataset. Check the dataset ID and that the key was made for it. Meta said: " + r.err : r.kind === "limit" ? "Meta asked to slow down; it tries again in 30 minutes." : "Couldn't reach Meta; it tries again in a few minutes.");
+            break;
+          }
+          const iso = now.toISOString();
+          fresh.forEach(e => { mark[e.k] = r.ok ? iso : "no: " + String(r.err).slice(0, 150); });
+          if (r.ok) { n += fresh.length; last = iso; }
+        }
+        F.patch("leads/" + l.id, { capi: mark }, Object.keys(mark).map(k => "capi." + k));
+      }
+      cur = String(l.updatedAt || cur);
+    }
+    setProp("capicur", cur); setProp("capin", n); setProp("capilast", last);
+    if (!trouble) say(true, "");
+  }
+
   // ---- card on file and charging (pay.js) ----
   // Stripe keeps the cards and runs the charges, with the key the owner pasted (private/paykey). This makes the secure
   // page a customer types a card on when the CRM asks for one (a lead's cardAsk), watches for the card, and runs the
@@ -11121,6 +11211,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
       try { pics(now); } catch (e) { console.error("Invoice pictures: " + e); }
       try { pay(st, now, force); } catch (e) { console.error("Card payments: " + e); }
       try { fbLeads(st, now, force); } catch (e) { console.error("Facebook leads: " + e); }
+      try { capi(st, now, force); } catch (e) { console.error("Meta results: " + e); }
       try { angiMail(st, now, force); } catch (e) { console.error("Angi leads: " + e); }
       const cfg = config(force);
       if (!cfg.key) throw new Error("Add your Quo API key in the CRM (Settings > Texting).");
@@ -11227,10 +11318,11 @@ function fsKit(PROJECT) {
   const seg = (p) => String(p).split("/").map(encodeURIComponent).join("/");
   function get(path) { const r = call("get", seg(path)); if (r.code === 404) return null; if (r.code >= 300) throw fail("read " + path, r); return docOf(r.json); }
   // fields: only those (and the id) come back
-  function query(coll, filters, limit, fields) {
+  function query(coll, filters, limit, fields, order) {
     const f = filters.map(x => ({ fieldFilter: { field: { fieldPath: x[0] }, op: x[1], value: enc(x[2]) } }));
     const sq = { from: [{ collectionId: coll }], limit: limit || 50 };
     if (fields) sq.select = { fields: fields.map(x => ({ fieldPath: x })) };
+    if (order) sq.orderBy = [{ field: { fieldPath: order[0] }, direction: order[1] || "ASCENDING" }];
     if (f.length === 1) sq.where = f[0]; else if (f.length) sq.where = { compositeFilter: { op: "AND", filters: f } };
     const r = call("post", ":runQuery", { structuredQuery: sq });
     if (r.code >= 300) throw fail("look up " + coll, r);
@@ -13162,6 +13254,9 @@ function fbOnSettings(docs) {
   S.fbSheet = docs.find(d => d.id === "blast-metasheet" && d.kind === "metasheet") || null;
   // Angi leads from the owner's Gmail (version 29; Settings > Angi in standalone.js)
   S.angiMail = docs.find(d => d.id === "blast-angimail" && d.kind === "angimail") || null;
+  // telling Meta how each lead turned out (version 40): the switch and the script's answer
+  S.capiSw = docs.find(d => d.id === "blast-capi" && d.kind === "capi") || null;
+  S.capiSt = docs.find(d => d.id === "blast-capist" && d.kind === "capist") || null;
   fbTopRefresh(); if (S.angiRefresh) S.angiRefresh();
 }
 let fbUnsub = null;
@@ -13169,7 +13264,7 @@ function fbListen() {
   if (fbUnsub || !S.db || !FB_ON() || !fbOwner()) return;
   fbUnsub = S.db.doc("private/meta").onSnapshot(d => {
     const x = d.exists ? d.data() || {} : {};
-    S.fbCfg = { has: x.has === true, last4: String(x.last4 || ""), pageId: String(x.pageId || ""), savedAt: x.savedAt || "", sheets: [].concat(x.sheets || []).map(String).filter(Boolean).slice(0, 5), sheetAt: String(x.sheetAt || "") };
+    S.fbCfg = { has: x.has === true, last4: String(x.last4 || ""), pageId: String(x.pageId || ""), savedAt: x.savedAt || "", sheets: [].concat(x.sheets || []).map(String).filter(Boolean).slice(0, 5), sheetAt: String(x.sheetAt || ""), capiHas: x.capiHas === true, capiLast4: String(x.capiLast4 || ""), capiDataset: String(x.capiDataset || ""), capiAt: String(x.capiAt || "") };
     if (S.view === "settings" && S.setTab === "meta" && !$("#view #fb-form")) render(); else fbTopRefresh();
   }, () => {});
 }
@@ -13254,7 +13349,7 @@ const FB_WORDS = ["{greeting}", "{first}", "{source}", "{service}", "{offer}", "
 const fbSample = { first: "Sam", h: 10, source: "Facebook", service: "driveway cleaning", offer: "an offer", times: "Monday at 9 AM" };
 // the part of the page that follows the script (the rest holds what's being typed, so it isn't redrawn under it)
 // what step 1 shows as saved (the page is redrawn only when this changes)
-const fbHasSig = () => (S.fbCfg && S.fbCfg.has ? "1" : "0") + "|" + fbSheetIds().join(",");
+const fbHasSig = () => (S.fbCfg && S.fbCfg.has ? "1" : "0") + "|" + fbSheetIds().join(",") + "|" + (S.fbCfg && S.fbCfg.capiHas ? S.fbCfg.capiAt : "");
 function fbTopHTML() {
   const st = fbState(), s = S.fbStatus || {}, ts = txState(), c = S.fbCfg || {};
   const pill = { none: ["s-lost", "Not connected"], old: ["due", "Needs the new code"], check: ["s-quoted", fbSheetState() === "none" ? "Checking the key" : "Checking"], bad: ["due", "Has a problem"], ok: ["s-scheduled", "Connected"] }[st];
@@ -13294,6 +13389,30 @@ function fbTopRefresh() {
   if (top) top.innerHTML = fbTopHTML();
   if (sw) sw.innerHTML = fbSwitchHTML();
   const mc = $("#fb-mc-sw"); if (mc) mc.innerHTML = fbMcSwHTML();
+  const cb = $("#capi-box"); if (cb) cb.innerHTML = capiBoxHTML();
+}
+// ---- telling Meta how each lead turned out (version 40; elias, 2026-12-16) ----
+// The texting script sends each Facebook / Instagram form lead's stage back to Meta (Conversions API for CRM) under
+// the lead's id from the form, nothing else about them, so Meta can find more people like the ones who book. The key
+// and the dataset ID go in private/capikey (never read here); private/meta keeps what this page shows (capiHas,
+// capiLast4, capiDataset, capiAt). Off until the owner turns it on (settings/blast-capi).
+const CAPI_VERSION = 40;
+const capiOn = () => !!(S.capiSw && S.capiSw.on === true);
+const CAPI_NAMES = { lead: "Lead", contacted: "Contacted", estimate: "Estimate booked", sold: "Sold", lost: "Not interested", wrong: "Wrong number" };
+function capiBoxHTML() {
+  const c = S.fbCfg || {}, on = capiOn(), st = S.capiSt || {}, v = +((S.textSender || {}).version) || 0, ready = !!c.capiHas && v >= CAPI_VERSION;
+  let msg = "";
+  if (v < CAPI_VERSION && txState() !== "none") msg = `<div class="banner warn" role="status">Your texting script needs its new code first: in Settings > Texting, do steps 4 and 5 again.</div>`;
+  else if (on && st.err && st.keyAt === c.capiAt) msg = `<div class="banner bad" role="status">${esc(st.err)}</div>`;
+  else if (on && st.ok && st.keyAt === c.capiAt) msg = `<div class="banner good" role="status">${st.n ? `${plural(+st.n, "update")} sent to Meta so far${st.last ? ", the latest " + esc(fmtWhen(new Date(st.last))) : ""}.` : "Connected. Nothing sent yet: updates go as your Facebook leads come in and move through your pipeline."}</div>`;
+  else if (on) msg = `<div class="banner info" role="status">Your script sends the first updates within about 10 minutes.</div>`;
+  return `<div class="row spread auto-sw"><span><b>Tell Meta how each lead turned out</b> <span class="pill ${on ? "s-scheduled" : "s-lost"}">${on ? "On" : "Off"}</span><br><span class="note">${on ? "Each Facebook lead's stage goes to Meta as it changes." : ready ? "Off: nothing is sent to Meta." : "Off. It can be turned on once the dataset ID and key are saved below."}</span></span><button class="switch" role="switch" data-act="capi-sw" aria-checked="${on}" aria-label="Tell Meta how each lead turned out"${ready || on ? "" : " disabled"}><span class="knob" aria-hidden="true"></span></button></div>${msg}`;
+}
+// on a lead: what Meta was told
+function capiLeadLine(l) {
+  const m = l && l.capi; if (!m || typeof m !== "object") return "";
+  const went = Object.keys(CAPI_NAMES).filter(k => /^\d{4}-/.test(String(m[k] || ""))).map(k => CAPI_NAMES[k]);
+  return went.length ? "Meta was told: " + went.join(", ") + "." : "";
 }
 // what's typed in the form: { texts, days, ads } or { bad: why }
 function fbReadForm() {
@@ -13320,7 +13439,7 @@ function fbReadForm() {
 }
 const fbWhenLabel = (d) => d === 1 ? "the next day" : `day ${d}`;
 if (FB_ON()) {
-  ["fb-key", "fb-page", "fb-sheet"].forEach(id => LIVE_IDS.add(id));
+  ["fb-key", "fb-page", "fb-sheet", "capi-ds", "capi-key"].forEach(id => LIVE_IDS.add(id));
   SET_TABS.splice(SET_TABS.length - 1, 0, ["meta", "Facebook leads"]);
   window.addEventListener("gic-signed-in", () => { setTimeout(fbListen, 0); setTimeout(fbListen, 2000); });
   SET_EXTRA.meta = () => {
@@ -13345,6 +13464,11 @@ if (FB_ON()) {
         <div id="fb-ads" class="stack">${ads.map(adRow).join("")}</div>
         <div class="row"><button class="btn sm" data-act="fb-ad-add">Add an ad</button></div>
         <div class="row"><button class="btn primary" data-act="fb-save">Save texts</button><button class="btn ghost" data-act="fb-reset">Start over from the saved ones</button></div>`)}
+      ${step(4, `Tell Meta which leads were good${done(!!c.capiHas)}`, `<p class="note">Your texting script tells Meta how each Facebook and Instagram form lead turned out, using your pipeline: <b>Lead</b> when the form comes in, <b>Contacted</b>, <b>Estimate booked</b>, <b>Sold</b> (Won / Scheduled, Done, Paid or Rebook later, with the lead's value), <b>Not interested</b> (Lost or do not contact) and <b>Wrong number</b> (number marked wrong). Meta uses it to show your ads to more people like the ones who book. Only the lead's number from Meta's form is sent, never their name, phone or email, and nothing goes to the customer. Meta only takes updates from the last 7 days, so keep stages up to date.</p>
+        <p class="note">In Meta Events Manager, set up a CRM dataset for your leads (Connect data > CRM > Conversions API). Paste its dataset ID here, then make an access token in that dataset's Settings (Conversions API > Generate access token) and paste it. The token goes straight to your texting script: this page never shows it again, and your crew's logins can't see it.</p>
+        <label class="f">Dataset ID<input type="text" id="capi-ds" inputmode="numeric" value="${esc(c.capiDataset || "")}" placeholder="The long number from Events Manager" style="max-width:260px" autocomplete="off" aria-label="Meta dataset ID"></label>
+        <div class="row"><input type="password" id="capi-key" placeholder="${c.capiHas ? `Saved token ending in ${esc(c.capiLast4)}` : "Paste the access token"}" autocomplete="off" spellcheck="false" style="flex:1 1 240px" aria-label="Meta access token"><button class="btn primary" data-act="capi-save">Save</button>${c.capiHas ? `<button class="btn ghost" data-act="capi-del">Remove</button>` : ""}</div>
+        <div id="capi-box">${capiBoxHTML()}</div>`)}
     </section>`;
   };
   const fbCfgSave = (o) => GIC.restSet("private", "meta", o, { mask: Object.keys(o) });
@@ -13418,6 +13542,41 @@ if (FB_ON()) {
       fbTopRefresh();
     },
     "fb-sw-no": () => { S.fbAsk = false; fbTopRefresh(); },
+    // telling Meta how leads turned out: the dataset ID and token (step 4), and its switch
+    "capi-save": async (t) => {
+      const el = $("#capi-key"), key = String(el ? el.value : "").trim(), ds = String(($("#capi-ds") || {}).value || "").replace(/\s/g, ""), c = S.fbCfg || {};
+      if (!/^\d{5,25}$/.test(ds)) { toast("Type the dataset ID: the long number in Events Manager, not the dataset's name.", 6000); return; }
+      if (!key && !c.capiHas) { toast("Paste the access token first."); return; }
+      if (key && !/^[A-Za-z0-9_|.\-]{40,1000}$/.test(key)) { toast("That doesn't look like a Meta access token. Copy the whole code, with no spaces.", 6000); return; }
+      if (!key && ds !== c.capiDataset) { toast("Paste the access token again with the new dataset ID: each token is made for its own dataset.", 7000); return; }
+      t.disabled = true;
+      const savedAt = new Date().toISOString(), by = S.myId || "";
+      try {
+        if (key) {
+          // the token first, in its own document; then what this page shows about it (never the token)
+          await GIC.restSet("private", "capikey", { kind: "capikey", token: key, dataset: ds, savedAt, by });
+          await GIC.restSet("private", "meta", { capiHas: true, capiLast4: key.slice(-4), capiDataset: ds, capiAt: savedAt }, { mask: ["capiHas", "capiLast4", "capiDataset", "capiAt"] });
+          if (el) el.value = ""; toast(capiOn() ? "Saved. Your script uses it within about 10 minutes." : "Saved. Turn on the switch below when you're ready.", 6000);
+        } else toast("Nothing changed.");
+      }
+      catch (e) { toast("Couldn't save. Check your connection and try again.", 6000); }
+      finally { t.disabled = false; fbTopRefresh(); }
+    },
+    "capi-del": async () => {
+      const savedAt = new Date().toISOString(), by = S.myId || "";
+      try { await GIC.restSet("private", "capikey", { kind: "capikey", token: "", dataset: "", savedAt, by }); await GIC.restSet("private", "meta", { capiHas: false, capiLast4: "", capiAt: savedAt }, { mask: ["capiHas", "capiLast4", "capiAt"] }); toast("Token removed. Nothing more goes to Meta.", 5000); } catch (e) { toast("Couldn't remove the token. Check your connection and try again."); }
+      fbTopRefresh();
+    },
+    "capi-sw": async (t) => {
+      if (!fbOwner()) return;
+      const on = !capiOn(), now = new Date().toISOString();
+      if (on && !(S.fbCfg && S.fbCfg.capiHas)) { toast("Save the dataset ID and token first."); return; }
+      if (on && (+(S.textSender || {}).version || 0) < CAPI_VERSION) { toast("The texting script needs its new code first (Settings > Texting, steps 4 and 5)."); return; }
+      t.disabled = true;
+      try { await GIC.restSet("settings", "blast-capi", Object.assign({ kind: "capi", on, by: S.myId || "", updatedAt: now }, on ? { onAt: now } : { offAt: now }), { mask: ["kind", "on", "by", "updatedAt", on ? "onAt" : "offAt"] }); S.capiSw = Object.assign({ kind: "capi" }, S.capiSw || {}, { on }); toast(on ? "On. Your Facebook leads' stages go to Meta from now on." : "Off. Nothing more goes to Meta.", 5000); }
+      catch (e) { toast("Couldn't change it. Check your connection and try again.", 6000); }
+      t.disabled = false; fbTopRefresh();
+    },
     // the missed-call text's switch: on asks first, and saves the wording that's showing with it
     "fb-mc-sw": async () => {
       if (!fbOwner()) return;
@@ -13462,8 +13621,9 @@ function fbLeadHTML(l) {
   if (!FB_ON() || !l || !l.fb) return "";
   const fb = l.fb, live = !!fb.next && !fb.stop && !fb.done && !l.fbOff, line = fbLeadLine(l);
   const from = fbIsAngi(l) ? (fb.id ? "Angi job #" + fb.id : "") : [fb.ad ? "Ad: " + fb.ad : "", fb.formName ? "Form: " + fb.formName : ""].filter(Boolean).join(" · ");
+  const told = fbIsAngi(l) ? "" : capiLeadLine(l);
   return `<section class="panel"><div class="panel-h"><h2>${fbIsAngi(l) ? "Angi texts" : "Facebook follow-up texts"}</h2>${live ? `<button class="btn sm" data-act="fb-lead-stop">Stop these texts</button>` : ""}</div>
-    ${line ? `<p class="note">${esc(line)}</p>` : ""}${from ? `<p class="note">${esc(from)}</p>` : ""}</section>`;
+    ${line ? `<p class="note">${esc(line)}</p>` : ""}${from ? `<p class="note">${esc(from)}</p>` : ""}${told ? `<p class="note">${esc(told)}</p>` : ""}</section>`;
 }
 const fbLeadPill = (l) => { const fb = l && l.fb; if (!FB_ON() || !fb || !fb.next || fb.stop || fb.done || l.fbOff || !fbOnFor(l)) return ""; return `<span class="pill s-selling">${fbIsAngi(l) ? "Angi" : "Facebook"} texts ${+fb.n || 0} of ${fbTexts().length}</span>`; };
 // Settings > Connections
