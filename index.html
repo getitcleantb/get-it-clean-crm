@@ -14935,9 +14935,14 @@ const OR_STATUS = [["new", "New Lead"], ["ready", "Ready to Contact"], ["contact
 const OR_ST = Object.fromEntries(OR_STATUS);
 const OR_ACTIVE = ["ready", "contacted", "scheduled"];
 const OR_PILL = { new: "s-new", ready: "s-estimate", contacted: "s-working", scheduled: "s-working", replied: "s-selling", later: "s-followup", interested: "s-paid", quote: "s-paid", estimate: "s-scheduled", won: "s-paid", lost: "s-lost", notint: "s-lost", unsub: "s-lost", bounced: "s-lost" };
-const OR_TYPES = ["HOA / Condo association", "Property management", "Apartment complex", "Commercial real estate", "Restaurant", "Retail", "Office building", "Real estate agent", "Other commercial"];
+const OR_TYPES = ["HOA / Condo association", "Property management", "Apartment complex", "Commercial real estate", "Restaurant", "Retail", "Office building", "Real estate agent",
+  "Gas station", "Warehouse / industrial", "Hospital / medical", "Auto repair / car wash", "Car dealership", "Hotel / resort", "School / church", "Marina / boat yard", "Government facility", "Other commercial"];
 const OR_TYPE_RE = [["Real estate agent", /^(?!.*\b(management|mgmt|property manager|commercial)\b).*\b(realtors?|real estate|realty|kw|keller williams|re\/?max|coldwell banker|century 21|compass|exp realty|berkshire hathaway|sotheby'?s|charles rutenberg|coastal properties|brokerage)\b/i], ["HOA / Condo association", /\b(hoa|h\.o\.a|homeowners?|home owners|condo|condominium|association|assn|poa|community association|master association|villas?)\b/i], ["Property management", /\b(property management|management|mgmt|property manager|realty|real estate services|associa|managers?)\b/i],
   ["Apartment complex", /\b(apartments?|apts?|residences|lofts|townhomes for rent|living)\b/i], ["Restaurant", /\b(restaurant|grill|cafe|café|bistro|pizza|pizzeria|diner|bar|tavern|kitchen|eatery|taqueria|sushi|bbq|steakhouse|bakery|coffee|brewing|brewery)\b/i],
+  ["Government facility", /\b(city of|county|government|municipal|public works|fire rescue|sheriff|police department|public library)\b/i], ["Gas station", /\b(gas station|fuel|citgo|sunoco|chevron|exxon|mobil|marathon|speedway|wawa|racetrac|circle k|7-eleven|valero)\b/i],
+  ["Car dealership", /\b(dealership|motors|chevrolet|toyota|honda|nissan|hyundai|kia|subaru|chrysler|jeep|bmw|mercedes|lexus|volkswagen|mazda|buick|cadillac|acura)\b/i], ["Auto repair / car wash", /\b(auto repair|automotive|car wash|tires?|collision|body shop|transmission|oil change|lube|mechanic)\b/i],
+  ["Hotel / resort", /\b(hotel|motel|resort|suites|marriott|hilton|hyatt|hampton inn|holiday inn)\b/i], ["Hospital / medical", /\b(hospital|nursing|rehab|urgent care|surgery center|medical center|health center)\b/i],
+  ["School / church", /\b(school|academy|church|ministr(y|ies)|chapel|temple|synagogue|preschool|montessori|daycare)\b/i], ["Marina / boat yard", /\b(marina|boat ?yard|boats|yacht)\b/i], ["Warehouse / industrial", /\b(warehouse|industrial|logistics|distribution|fleet|trucking|freight|manufacturing)\b/i],
   ["Retail", /\b(store|shop|boutique|retail|outlet|market|mart|salon|spa|dealership|auto|plaza)\b/i], ["Office building", /\b(office|professional (center|building)|medical|dental|clinic|law|cpa|insurance|bank|financial|center)\b/i],
   ["Commercial real estate", /\b(commercial|properties|holdings|investments|realty group|development|llc|partners)\b/i]];
 const OR_ISSUE = { missing_email: "No email", invalid_email: "Bad email", typo: "Email typo", no_mx: "Domain takes no email", blocked: "Never-email list", suppressed: "Opted out or bounced before", emailed_before: "Emailed before", in_crm: "Already in the CRM", dup_file: "Duplicate", role: "General inbox (info@)", missing_business: "No business name" };
@@ -15264,11 +15269,63 @@ async function orAddToCamp(ids, cid) {
     if (!["new", "ready", "contacted"].includes(l.status || "new") || (l.status === "contacted" && !l.done)) { replied++; return; }
     todo.push(l);
   });
-  const now = orNow(), first = c.status === "active" ? ORC.at(c.startDate > ORC.ymdOf(new Date()) ? c.startDate : ORC.ymdOf(new Date()), orCfg().start).toISOString() : null;
-  added = await orMany(todo, l => orUpd("olead", l.id, { campaignId: cid, status: "ready", step: 0, done: false, firstDay: null, nextAt: first, pending: null, threads: [], threadId: null, lastMid: null, refs: null, subject0: null, updatedAt: now, hist: orHist(l, "Added to campaign " + c.name) }));
+  const now = orNow();
+  added = await orMany(todo, l => orUpd("olead", l.id, { campaignId: cid, status: "ready", step: 0, done: false, firstDay: null, nextAt: null, pending: null, threads: [], threadId: null, lastMid: null, refs: null, subject0: null, updatedAt: now, hist: orHist(l, "Added to campaign " + c.name) }));
   OR.sel.clear();
+  if (added && c.status === "active") { todo.forEach(l => { const x = orLead(l.id); if (x) Object.assign(x, { campaignId: cid, status: "ready", step: 0, firstDay: null, nextAt: null, pending: null, sent: 0, done: false }); }); await orPace(); }
   toast(`${plural(added, "lead")} added to ${c.name}.${inOther ? ` ${inOther} already in another campaign.` : ""}${cant ? ` ${cant} can't be emailed (or are still being checked).` : ""}${replied ? ` ${replied} skipped (replied, opted out or already done).` : ""}`, 7000);
   render();
+}
+// elias 2026-12-18: every lead gets its whole series, each on its own schedule. A whole list launched on one day would bury
+// the follow-ups under first emails (the script takes the oldest due first), so the first emails of all running campaigns are
+// spread out: each send day's follow-ups fit under that day's limit first, and new first emails take about half of what's left.
+// Paused campaigns hold no place in the line (their leads are spaced again on resume).
+async function orPace(over) {
+  const s = orCfg(), r = orRun() || {}, st = Object.assign({}, over || {}), stat = (c) => st[c.id] || c.status;
+  const live = new Set(OR.camps.filter(c => stat(c) === "active").map(c => c.id)), held = new Set(OR.camps.filter(c => stat(c) === "paused").map(c => c.id));
+  const camp = (id) => OR.camps.find(c => c.id === id) || {}, daysOf = (id) => (camp(id).days && camp(id).days.length ? camp(id).days : ORC.DEFAULT_DAYS);
+  const now = new Date(), t0 = ORC.ymdOf(now), sentToday = r.day === t0 ? +r.sentToday || 0 : 0;
+  const day0 = ORC.sendDay(t0, s) && now < ORC.at(t0, s.end) ? t0 : ORC.sendDayFrom(ORC.addD(t0, 1), s);
+  const idx = {}, list = []; for (let d = day0, i = 0; i < 700; i++, d = ORC.sendDayFrom(ORC.addD(d, 1), s)) { idx[d] = i; list.push(d); }
+  // the warm-up only moves on days that send: count from the first day anything is due (or a running campaign starts)
+  let from = list.length - 1; const use = (d) => { if (idx[d] !== undefined && idx[d] < from) from = idx[d]; };
+  const capOf = (d) => { const i = idx[d]; if (i === undefined) return 1e9; const lim = ORC.todayLimit(s, (+r.sendDays || 0) + Math.max(0, i - from)); return Math.max(0, Math.floor(lim * 0.9) - (i === 0 ? sentToday : 0)); };
+  const load = {}, add = (d) => { if (d) { load[d] = (load[d] || 0) + 1; use(d); } }, later = (d) => (d < day0 ? day0 : d);
+  if (sentToday) use(day0);
+  OR.camps.forEach(c => { if (live.has(c.id)) use(ORC.sendDayFrom(c.startDate && c.startDate > day0 ? c.startDate : day0, s)); });
+  const want = [], fresh = [];
+  OR.leads.forEach(l => {
+    if (!l.campaignId || !OR_ACTIVE.includes(l.status) || l.done) return;
+    if (held.has(l.campaignId)) { if (l.nextAt && !l.pending) want.push([l, null]); return; }
+    if (!live.has(l.campaignId)) return;
+    const days = daysOf(l.campaignId), step = +l.step || 0;
+    if (!l.firstDay && !l.pending && !(+l.sent)) { if (step === 0) fresh.push(l); return; }
+    const first = l.firstDay || day0;
+    if (l.pending) { add(day0); for (let k = step + 1; k < days.length; k++) add(later(ORC.stepDay(first, days, k, s))); return; }
+    if (step >= days.length) return;
+    const nd = later(ORC.stepDay(first, days, step, s)), keep = l.nextAt && ORC.ymdOf(new Date(l.nextAt)) === nd;
+    if (!keep) want.push([l, ORC.at(nd, s.start).toISOString()]);
+    for (let k = step; k < days.length; k++) add(later(ORC.stepDay(first, days, k, s)));
+  });
+  // each campaign's leads take turns, so every campaign starts on its first day instead of waiting behind a bigger one
+  const by = {}; fresh.forEach(l => (by[l.campaignId] = by[l.campaignId] || []).push(l));
+  const line = []; Object.values(by).forEach(ls => { ls.sort((a, b) => String(a.nextAt || "~").localeCompare(String(b.nextAt || "~")) || String(a.id).localeCompare(String(b.id))); ls.forEach((l, i) => line.push([(i + 0.5) / ls.length, l])); });
+  line.sort((a, b) => a[0] - b[0]);
+  let wait = line.map(x => x[1]);
+  for (const d of list) {
+    if (!wait.length) break;
+    const free = capOf(d) - (load[d] || 0); let n = free > 0 ? Math.max(1, Math.floor(free / 2)) : 0;
+    const rest = [];
+    for (const l of wait) {
+      const c = camp(l.campaignId), start = ORC.sendDayFrom(c.startDate && c.startDate > day0 ? c.startDate : day0, s);
+      if (n <= 0 || start > d) { rest.push(l); continue; }
+      n--; const days = daysOf(l.campaignId); for (let k = 0; k < days.length; k++) add(ORC.stepDay(d, days, k, s));
+      const at = ORC.at(d, s.start).toISOString(); if (l.nextAt !== at) want.push([l, at]);
+    }
+    wait = rest;
+  }
+  const nowIso = orNow();
+  return orMany(want, ([l, at]) => orUpd("olead", l.id, { nextAt: at, updatedAt: nowIso }));
 }
 async function orStopLeads(ls, why, back) {
   const now = orNow();
@@ -15608,13 +15665,12 @@ document.addEventListener("click", async (e) => {
       case "camp-add": closeModal(); OR.tab = "leads"; OR.lf = { q: "", st: "new", camp: "none", type: "all", issue: "all", page: 0 }; render(); toast("Tick the leads, pick the campaign at the top, then Add to campaign.", 6000); break;
       case "camp-export": { const c = orCamp(id); if (c) orExport(OR.leads.filter(l => l.campaignId === id), (c.name || "campaign").replace(/[^\w-]+/g, "-") + "-" + ORC.ymdOf(new Date())); break; }
       case "camp-launch": { const c = orCamp(id); if (!c) break; if (!orSure("launch-" + id)) { orCampModal(id); break; }
-        const day = c.startDate > ORC.ymdOf(new Date()) ? c.startDate : ORC.ymdOf(new Date()), when = ORC.at(day, orCfg().start).toISOString(), now = orNow();
-        const ls = OR.leads.filter(l => l.campaignId === id && l.status === "ready" && !l.nextAt && !l.pending && !(+l.sent));
+        const now = orNow(), n = OR.leads.filter(l => l.campaignId === id && l.status === "ready" && !l.nextAt && !l.pending && !(+l.sent)).length;
         if (c.status === "draft") await orUpd("ocamp", id, { status: "active", launchedAt: now, updatedAt: now });
-        const n = await orMany(ls, l => orUpd("olead", l.id, { nextAt: when, updatedAt: now, hist: orHist(l, "Campaign launched") }));
+        toast("Setting each lead's first day…", 30000); await orPace({ [id]: "active" });
         toast(`${c.name} launched for ${plural(n, "lead")}. ${orCfg().mode === "approve" ? "Their first emails show up under Approve." : ""}`, 7000); orCampModal(id); break; }
-      case "camp-pause": await orUpd("ocamp", id, { status: "paused", updatedAt: orNow() }); toast("Paused. Nothing from this campaign goes out until you resume it."); orCampModal(id); break;
-      case "camp-resume": await orUpd("ocamp", id, { status: "active", updatedAt: orNow() }); toast("Resumed"); orCampModal(id); break;
+      case "camp-pause": await orUpd("ocamp", id, { status: "paused", updatedAt: orNow() }); await orPace({ [id]: "paused" }); toast("Paused. Nothing from this campaign goes out until you resume it."); orCampModal(id); break;
+      case "camp-resume": await orUpd("ocamp", id, { status: "active", updatedAt: orNow() }); toast("Setting each lead's next day…", 30000); await orPace({ [id]: "active" }); toast("Resumed"); orCampModal(id); break;
       case "camp-stop": { if (!orSure("stop-" + id)) { orCampModal(id); break; } const c = orCamp(id); await orUpd("ocamp", id, { status: "stopped", stoppedAt: orNow(), updatedAt: orNow() });
         const ls = OR.leads.filter(l => l.campaignId === id); await orStopLeads(ls.filter(l => l.nextAt || l.pending || OR_ACTIVE.includes(l.status)), "Campaign " + (c ? c.name : "") + " stopped", false);
         await orMany(OR.msgs.filter(m => m.campaignId === id && ["draft", "approved"].includes(m.status)), m => orUpd("omsg", m.id, { status: "skipped", why: "Campaign stopped", updatedAt: orNow() })); toast("Stopped"); orCampModal(id); break; }
@@ -15647,7 +15703,9 @@ document.addEventListener("click", async (e) => {
       case "resume-send": await orUpd("settings", "outreach", { kind: "outreach", resumeAt: orNow() }); toast("Resuming. The sender picks it up within 5 minutes."); break;
       case "send-toggle": { const s = orCfg(); if (!s.sending && !orSure("send-on")) { render(); break; } await orUpd("settings", "outreach", { kind: "outreach", sending: !s.sending, sendingAt: orNow() }); toast(s.sending ? "Sending is off" : "Sending is on"); break; }
       case "mode-toggle": { const s = orCfg(); if (s.mode === "approve" && !orSure("mode-auto")) { render(); break; } await orUpd("settings", "outreach", { kind: "outreach", mode: s.mode === "approve" ? "auto" : "approve", modeAt: orNow() }); toast(s.mode === "approve" ? "Automatic: new emails go out without waiting for you" : "Approve first: every email waits for your OK"); break; }
-      case "os-save": { const v = orSettingsRead(); if (!v.days.length) { toast("Pick at least one day"); break; } if (!(v.end > v.start)) { toast("The stop time has to be after the start time"); break; } OR.dirty = false; await orUpd("settings", "outreach", Object.assign({ kind: "outreach", updatedAt: orNow() }, v)); toast("Saved"); render(); break; }
+      case "os-save": { const v = orSettingsRead(); if (!v.days.length) { toast("Pick at least one day"); break; } if (!(v.end > v.start)) { toast("The stop time has to be after the start time"); break; } OR.dirty = false; const was = orCfg(); await orUpd("settings", "outreach", Object.assign({ kind: "outreach", updatedAt: orNow() }, v));
+        if (["dailyLimit", "warmup", "warmStart", "start"].some(k => String(v[k]) !== String(was[k])) || String(v.days) !== String(was.days)) { OR.cfg = Object.assign({}, OR.cfg || {}, v); await orPace(); }
+        toast("Saved"); render(); break; }
       case "sup-add": { const raw = ORC.keyOf($("#os-sup").value); const k = raw.startsWith("@") ? raw : raw; if (!(raw.startsWith("@") ? /^@[a-z0-9.-]+\.[a-z]{2,}$/.test(raw) : ORC.validEmail(raw))) { toast("Type an email address or @company.com"); break; }
         await orSet("osup", k, { kind: "osup", email: k, why: "hand", at: orNow(), by: "owner" }); const ls = OR.leads.filter(l => k.startsWith("@") ? ORC.keyOf(l.email).endsWith(k) : ORC.keyOf(l.email) === k); await orStopLeads(ls.filter(l => l.nextAt || l.pending || OR_ACTIVE.includes(l.status)), "Put on the never-email list", true);
         await orMany(ls, l => orUpd("olead", l.id, { issues: (l.issues || []).filter(x => x !== "suppressed").concat(["suppressed"]) })); toast("Added"); render(); break; }
