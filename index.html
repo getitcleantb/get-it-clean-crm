@@ -2351,13 +2351,21 @@ async function saveDoc(coll, id, data, merge) {
   if (coll === "leads" && data.stage && !data.stageSince) { const cur = leadById(id); if (!cur || cur.stage !== data.stage) data.stageSince = today(); }
   // a deal closes when a lead moves to Won / Scheduled from anywhere but Done: the texting script sends the owner's
   // phone "EL closed a deal" (notify.js)
-  if (coll === "leads" && merge && data.stage === "scheduled" && !data.won) { const cur = leadById(id); if (cur && !["scheduled", "completed"].includes(cur.stage || "new")) data.won = { at: new Date().toISOString(), who: dealWho(), by: S.myId || "" }; }
+  if (coll === "leads" && merge && data.stage === "scheduled" && !data.won && !data.keepWon) { const cur = leadById(id); if (cur && !["scheduled", "completed"].includes(cur.stage || "new")) data.won = { at: new Date().toISOString(), who: dealWho(), by: S.myId || "" }; }
   while (writing[key]) await writing[key];
   const p = (async () => {
     try { const ref = S.db.collection(coll).doc(id); if (merge) await ref.update(data); else await ref.set(data); }
     catch (e) { if (e && e.code === "quota_exceeded") toast("Your CRM storage is full. Delete old leads to add more."); else if (e && e.code === "invalid_argument") toast("That change couldn't be saved."); else toast("Couldn't save. Check your connection and try again."); throw e; }
   })();
   writing[key] = p.catch(() => {}); try { await p; } finally { if (writing[key]) delete writing[key]; }
+}
+// the newest "closed a deal" mark on a customer: the server's copy when it answers, else this device's (elias
+// 2026-12-18: Accepted, then Book job seconds later, sent two notifications for one sale)
+async function latestWon(l) {
+  let w = (l && l.won) || {}; const pick = (x) => { if (x && String(x.at || "") > String(w.at || "")) w = x; };
+  pick((leadById(l.id) || {}).won);
+  try { const d = await S.db.collection("leads").doc(l.id).get(); if (d.exists) pick((d.data() || {}).won); } catch (e) {}
+  return w;
 }
 async function delDoc(coll, id) { if (!S.db) return; await S.db.collection(coll).doc(id).delete(); }
 function activity(l, type, text) { const a = (l.activity || []).slice(0, 199); const e = { at: new Date().toISOString(), type, text }; if (S.myId) e.by = S.myId; a.unshift(e); return a; }
@@ -2959,7 +2967,15 @@ async function bookAppt(l, kind, f, statusEl) {
     // Won / Scheduled, so a job for someone already there or in Done (Carole's second job, 11/9) sent nothing. A deal
     // closed in the last 30 minutes (Accepted, then Book the job) isn't marked again: still one notification. That's
     // only the same sale: a job for a different estimate than the deal just marked is its own (Ron, 2026-12-01).
-    if (kind === "job") { const lw = l.won || {}, w = Date.parse(lw.at || ""), same = !lw.q || !job.quoteId || lw.q === job.quoteId; if (!(w && Math.abs(Date.now() - w) < 30 * 60000 && same)) upd.won = { at: new Date().toISOString(), who: dealWho(), by: S.myId || "", q: job.quoteId || "", amt: +job.amount || 0 }; }
+    // A job for an estimate that's already accepted never marks it again: that sale's notification went when it was
+    // accepted (elias, 2026-12-18: Ula and Janet each got two, Accepted then Book job a few seconds later).
+    if (kind === "job") {
+      const lw = await latestWon(l), w = Date.parse(lw.at || ""), same = !lw.q || !job.quoteId || lw.q === job.quoteId;
+      const est = job.quoteId ? S.quotes.find(x => x.id === job.quoteId) || (typeof QD !== "undefined" && QD && QD.id === job.quoteId ? QD : null) : null;
+      const told = !!job.quoteId && (lw.q === job.quoteId || !!(est && !isInvoice(est) && est.status === "accepted"));
+      if (!told && !(w && Math.abs(Date.now() - w) < 30 * 60000 && same)) upd.won = { at: new Date().toISOString(), who: dealWho(), by: S.myId || "", q: job.quoteId || "", amt: +job.amount || 0 };
+      else Object.defineProperty(upd, "keepWon", { value: true }); // (not saved) and saveDoc doesn't mark it either
+    }
     let txt = `${kind === "visit" ? "Estimate" : "Job"} scheduled for ${fmtDT(start)}${job.eventId ? " (on Google Calendar)" : ""}`;
     if (isOutreach(l)) { Object.assign(upd, PROMOTE()); txt += " · moved from outreach to Leads"; }
     if (calErr || job.calPending) txt += " · going on Google Calendar when it's connected";
@@ -3324,7 +3340,7 @@ async function quoteStatusNow(s) {
       if (s === "accepted" && (open || l.stage === "lost")) upd.stage = "scheduled";
       // every accepted estimate is a closed deal on the owner's phone, once (elias, 2026-12-01: Ron's $1,700 plan,
       // accepted 28 minutes after his $150 gutter estimate, sent nothing): marked with this estimate and its total
-      if (s === "accepted" && (l.won || {}).q !== q0.id) upd.won = { at: now, who: dealWho(), by: S.myId || "", q: q0.id, amt: +q0.total || 0 };
+      if (s === "accepted" && (await latestWon(l)).q !== q0.id) upd.won = { at: now, who: dealWho(), by: S.myId || "", q: q0.id, amt: +q0.total || 0 };
     }
     if (isOutreach(l)) Object.assign(upd, PROMOTE());
     await saveDoc("leads", l.id, upd, true);
@@ -8337,7 +8353,7 @@ function ibGo(id, leadId) {
 // with "Reply STOP to opt out." Blasts only send 8 AM to 8 PM Eastern (Florida's limits), and none in vacation mode.
 const TX_ON = () => STANDALONE && !!window.GIC;
 // 3: appointment reminders and re-clean texts (autotext.js). Texting works with 2; only the automatic texts need 3.
-const TEXT_SENDER_VERSION = 38, TEXT_SENDER_MIN = 2;
+const TEXT_SENDER_VERSION = 39, TEXT_SENDER_MIN = 2;
 const TX_STOP_LINE = "Reply STOP to opt out.";
 const TX_MAX = 1500; // characters in one text (Quo takes 1,600)
 S.texts = []; S.textBlasts = []; S.textRuns = {}; S.textSender = null; S.textOut = {}; S.textKey = null; S.textRulesOk = null;
@@ -10998,11 +11014,17 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
         ctx.news.forEach(n => { if (!(n.p in names)) names[n.p] = whoIs(n.p); send("texts", "Text from " + names[n.p], n.body || (n.media ? "Sent a picture" : "(no text)"), "./?open=text&p=" + encodeURIComponent(n.p)); });
       }
       const seen = prop("won", {}), low = new Date(Date.parse(since) - 10 * 60000).toISOString(); let top = since;
+      // (version 39) one notification per sale: a customer marked again within 30 minutes for the same estimate (or
+      // with no estimate on either) was already told about (elias, 2026-12-18: Accepted, then Book job, sent two)
+      const told = prop("wonlast", {});
       F.query("leads", [["won.at", "GREATER_THAN", low]], 50, ["name", "company", "stage", "won", "value", "services"])
         .sort((a, b) => String(a.won.at).localeCompare(String(b.won.at))).forEach(l => {
           const k = l.id + "|" + l.won.at; if (String(l.won.at) > top) top = String(l.won.at);
           if (seen[k]) return; seen[k] = now.getTime();
           if (["scheduled", "completed", "paid"].indexOf(l.stage) < 0) return;
+          const q = String(l.won.q || ""), t = Date.parse(l.won.at), pr = told[l.id];
+          if (pr && !l.won.again && Math.abs(t - Date.parse(pr.at)) < 30 * 60000 && (!q || !pr.q || q === pr.q)) return;
+          told[l.id] = { at: String(l.won.at), q };
           const v = +l.won.amt > 0 ? +l.won.amt : +l.value, amt = v > 0 ? "$" + Math.round(v).toLocaleString("en-US") : "", what = [].concat(l.services || []).filter(x => typeof x === "string").slice(0, 2).join(", ");
           send("deals", (l.won.who ? l.won.who + " closed a deal" : "A deal closed"), [l.name || l.company || "A customer", what, amt].filter(Boolean).join(" · "), "./?open=lead&id=" + encodeURIComponent(l.id));
         });
@@ -11010,6 +11032,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
       (ctx.signed || []).forEach(a => send("agreements", (a.name || "A customer") + " signed the service agreement", ["Estimate " + a.number, "signed " + a.when].filter(Boolean).join(" · "), a.leadId ? "./?open=lead&id=" + encodeURIComponent(a.leadId) : "./"));
       // a deal is remembered for as long as the search can still find it, so the newest one isn't sent again a day later
       Object.keys(seen).forEach(k => { if (k.slice(k.indexOf("|") + 1) <= low) delete seen[k]; }); setProp("won", seen);
+      Object.keys(told).forEach(id => { if (!(Date.parse(told[id].at) > now.getTime() - 2 * 3600000)) delete told[id]; }); setProp("wonlast", told);
       st.wonAt = top > now.toISOString() ? now.toISOString() : top;
       if (p.test && p.test.at && p.test.at !== st.pushTest) {
         st.pushTest = p.test.at; st.pushErr = "";
