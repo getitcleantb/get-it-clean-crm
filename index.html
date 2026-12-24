@@ -14563,7 +14563,7 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
     });
     return todo.length;
   }
-  const HARD = ["missing_email", "invalid_email", "typo", "no_mx", "blocked", "suppressed", "emailed_before", "in_crm", "mv_bad"];
+  const HARD = ["missing_email", "invalid_email", "typo", "no_mx", "blocked", "suppressed", "emailed_before", "in_crm", "mv_bad", "mv_risky"];
   // the mailbox check (elias 2026-12-24, after a closed mailbox at a working domain bounced): leads the owner marks
   // (olead.mvq true) go to MillionVerifier, one call each, 40 at a time; a mailbox that doesn't exist, or a throwaway
   // address, gets "mv_bad" and is never emailed. Runs in the sending script (its daily call allowance is the big one).
@@ -14574,16 +14574,19 @@ function outreachEngine(PROJECT, VERSION, coreFn, kitFn, BLOCKED_SHA, CRM_URL, W
     const stat = (o) => F.put("settings/outreach-mv", Object.assign({}, prev, { kind: "outreachmv", at: new Date().toISOString() }, o));
     if (!key) { stat({ state: "nokey", err: "No MillionVerifier key yet: paste it in Outreach > Settings." }); return 0; }
     const res = UrlFetchApp.fetchAll(todo.map(l => ({ url: "https://api.millionverifier.com/api/v3/?api=" + encodeURIComponent(key) + "&email=" + encodeURIComponent(C.keyOf(l.email)) + "&timeout=20", muteHttpExceptions: true })));
-    let bad = 0, done = 0, credits = null, err = "";
+    let bad = 0, risky = 0, done = 0, credits = null, err = "";
     todo.forEach((l, i) => {
       let j = null; try { j = JSON.parse(res[i].getContentText()); } catch (e) { j = null; }
       if (!j || j.error || !j.result || j.result === "error") { err = cut((j && j.error) || ("HTTP " + res[i].getResponseCode()), 200); return; }
       if (j.credits !== undefined && j.credits !== null) credits = +j.credits;
-      const r = String(j.result), issues = (l.issues || []).filter(x => x !== "mv_bad");
+      const r = String(j.result), issues = (l.issues || []).filter(x => x !== "mv_bad" && x !== "mv_risky");
       if (r === "invalid" || r === "disposable") { issues.push("mv_bad"); bad++; }
+      // elias 2026-12-24: a mailbox MillionVerifier can't confirm (catch-all server or no clear answer) goes in its own
+      // Risky group and isn't emailed either
+      else if (r !== "ok") { issues.push("mv_risky"); risky++; }
       if (F.patch("olead/" + l.id, { mvq: false, mv: { r: r, sub: cut(j.subresult || "", 60), at: new Date().toISOString() }, issues: issues }, ["mvq", "mv", "issues"], l._t)) done++;
     });
-    stat({ state: err && !done ? "error" : "running", err: err, credits: credits === null ? (prev.credits === undefined ? null : prev.credits) : credits, done: (+prev.done || 0) + done, bad: (+prev.bad || 0) + bad });
+    stat({ state: err && !done ? "error" : "running", err: err, credits: credits === null ? (prev.credits === undefined ? null : prev.credits) : credits, done: (+prev.done || 0) + done, bad: (+prev.bad || 0) + bad, risky: (+prev.risky || 0) + risky });
     return done;
   }
   const sendable = (l) => !(l.issues || []).some(x => HARD.indexOf(x) >= 0);
@@ -14993,8 +14996,8 @@ const OR_TYPE_RE = [["Real estate agent", /^(?!.*\b(management|mgmt|property man
   ["School / church", /\b(school|academy|church|ministr(y|ies)|chapel|temple|synagogue|preschool|montessori|daycare)\b/i], ["Marina / boat yard", /\b(marina|boat ?yard|boats|yacht)\b/i], ["Warehouse / industrial", /\b(warehouse|industrial|logistics|distribution|fleet|trucking|freight|manufacturing)\b/i],
   ["Retail", /\b(store|shop|boutique|retail|outlet|market|mart|salon|spa|dealership|auto|plaza)\b/i], ["Office building", /\b(office|professional (center|building)|medical|dental|clinic|law|cpa|insurance|bank|financial|center)\b/i],
   ["Commercial real estate", /\b(commercial|properties|holdings|investments|realty group|development|llc|partners)\b/i]];
-const OR_ISSUE = { missing_email: "No email", invalid_email: "Bad email", typo: "Email typo", no_mx: "Domain takes no email", blocked: "Never-email list", suppressed: "Opted out or bounced before", emailed_before: "Emailed before", in_crm: "Already in the CRM", dup_file: "Duplicate", role: "General inbox (info@)", missing_business: "No business name", mv_bad: "Mailbox doesn't exist" };
-const OR_HARD = ["missing_email", "invalid_email", "typo", "no_mx", "blocked", "suppressed", "emailed_before", "in_crm", "mv_bad"];
+const OR_ISSUE = { missing_email: "No email", invalid_email: "Bad email", typo: "Email typo", no_mx: "Domain takes no email", blocked: "Never-email list", suppressed: "Opted out or bounced before", emailed_before: "Emailed before", in_crm: "Already in the CRM", dup_file: "Duplicate", role: "General inbox (info@)", missing_business: "No business name", mv_bad: "Mailbox doesn't exist", mv_risky: "Risky mailbox (can't be confirmed)" };
+const OR_HARD = ["missing_email", "invalid_email", "typo", "no_mx", "blocked", "suppressed", "emailed_before", "in_crm", "mv_bad", "mv_risky"];
 const OR_KIND = { interested: ["Interested", "s-paid"], quote: ["Quote request", "s-paid"], later: ["Contact later", "s-followup"], notnow: ["Not right now", "s-followup"], replied: ["Replied", "s-selling"], notint: ["Not interested", "s-lost"], unsub: ["Opted out", "s-lost"], bounce: ["Bounced", "s-lost"], ooo: ["Out of office", ""], auto: ["Automatic reply", ""] };
 const OR_TABS = [["dash", "Dashboard"], ["leads", "Leads"], ["camps", "Campaigns"], ["tpls", "Email templates"], ["approve", "Approve"], ["inbox", "Inbox"], ["stats", "Analytics"], ["settings", "Settings"]];
 const OR = { on: false, err: "", tab: "dash", leads: [], camps: [], tpls: [], msgs: [], reps: [], stats: [], sup: [], cfg: null, run: null, send: null, loaded: {}, lf: { q: "", st: "all", camp: "all", type: "all", issue: "all", page: 0 }, sel: new Set(), imp: null, rf: "need", sure: "", busy: false, apPage: 0 };
@@ -15128,10 +15131,10 @@ function orMvTodo() {
   return orFiltered().filter(l => l.email && !orHard(l) && !(+l.sent) && !l.mvq && ["new", "ready"].includes(l.status || "new") && !(l.mv && Date.parse(l.mv.at) > old));
 }
 function orMvLine() {
-  const left = OR.leads.filter(l => l.mvq).length, m = OR.mv || {}, bad = OR.leads.filter(l => (l.issues || []).includes("mv_bad")).length;
-  if (!left && !(m.state === "error" || m.state === "nokey")) return m.done ? `<p class="note pad">Mailboxes checked: ${m.done}, ${plural(bad, "dead one", "dead ones")} kept out of sending.${m.credits !== null && m.credits !== undefined ? ` MillionVerifier credits left: ${m.credits}.` : ""}</p>` : "";
+  const left = OR.leads.filter(l => l.mvq).length, m = OR.mv || {}, bad = OR.leads.filter(l => (l.issues || []).includes("mv_bad")).length, risky = OR.leads.filter(l => (l.issues || []).includes("mv_risky")).length;
+  if (!left && !(m.state === "error" || m.state === "nokey")) return m.done ? `<p class="note pad">Mailboxes checked: ${m.done}, ${plural(bad, "dead one", "dead ones")} and ${risky} risky kept out of sending (filter "Risky mailbox" to see them).${m.credits !== null && m.credits !== undefined ? ` MillionVerifier credits left: ${m.credits}.` : ""}</p>` : "";
   const err = m.state === "error" || m.state === "nokey" ? ` <b>Problem:</b> ${esc(m.err || "")}` : "";
-  return `<div class="banner ${err ? "bad" : "info"}">Checking mailboxes: ${left} left, ${+m.done || 0} done, ${plural(bad, "dead one")} so far. The sender does about 40 every 5 minutes.${err}</div>`;
+  return `<div class="banner ${err ? "bad" : "info"}">Checking mailboxes: ${left} left, ${+m.done || 0} done, ${plural(bad, "dead one")} and ${risky} risky so far, both kept out of sending. The sender does about 40 every 5 minutes.${err}</div>`;
 }
 function orLeadsTab() {
   const f = OR.lf, list = orFiltered(), per = 100, pages = Math.max(1, Math.ceil(list.length / per)); if (f.page >= pages) f.page = pages - 1;
