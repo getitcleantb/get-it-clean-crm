@@ -15117,10 +15117,13 @@ function orDash() {
 }
 
 // ---- Leads ----
+// the junk box (elias 2026-12-25): dead and risky mailboxes from the mailbox check are kept, but off the lists unless
+// the problem filter asks for them
+const orJunk = (l) => (l.issues || []).some(x => x === "mv_bad" || x === "mv_risky");
 function orFiltered() {
-  const f = OR.lf, q = f.q.trim().toLowerCase();
-  return OR.leads.filter(l => (f.st === "all" || (f.st === "active" ? OR_ACTIVE.includes(l.status) : (l.status || "new") === f.st)) && (f.camp === "all" || (f.camp === "none" ? !l.campaignId : l.campaignId === f.camp))
-    && (f.type === "all" || l.type === f.type) && (f.issue === "all" || (f.issue === "any" ? orHard(l) : f.issue === "checking" ? l.chk === 0 : (l.issues || []).includes(f.issue)))
+  const f = OR.lf, q = f.q.trim().toLowerCase(), showJunk = ["junk", "mv_bad", "mv_risky"].includes(f.issue);
+  return OR.leads.filter(l => (showJunk || !orJunk(l)) && (f.st === "all" || (f.st === "active" ? OR_ACTIVE.includes(l.status) : (l.status || "new") === f.st)) && (f.camp === "all" || (f.camp === "none" ? !l.campaignId : l.campaignId === f.camp))
+    && (f.type === "all" || l.type === f.type) && (f.issue === "all" || (f.issue === "any" ? orHard(l) : f.issue === "checking" ? l.chk === 0 : f.issue === "junk" ? orJunk(l) : (l.issues || []).includes(f.issue)))
     && (!q || [l.business, l.contact, l.email, l.city, l.phone, l.list].join(" ").toLowerCase().includes(q)))
     .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")) || String(a.business || "").localeCompare(String(b.business || "")));
 }
@@ -15132,7 +15135,7 @@ function orMvTodo() {
 }
 function orMvLine() {
   const left = OR.leads.filter(l => l.mvq).length, m = OR.mv || {}, bad = OR.leads.filter(l => (l.issues || []).includes("mv_bad")).length, risky = OR.leads.filter(l => (l.issues || []).includes("mv_risky")).length;
-  if (!left && !(m.state === "error" || m.state === "nokey")) return m.done ? `<p class="note pad">Mailboxes checked: ${m.done}, ${plural(bad, "dead one", "dead ones")} and ${risky} risky kept out of sending (filter "Risky mailbox" to see them).${m.credits !== null && m.credits !== undefined ? ` MillionVerifier credits left: ${m.credits}.` : ""}</p>` : "";
+  if (!left && !(m.state === "error" || m.state === "nokey")) return m.done ? `<p class="note pad">Mailboxes checked: ${m.done}, ${plural(bad, "dead one", "dead ones")} and ${risky} risky moved to the junk box (Problems filter: Junk box).${m.credits !== null && m.credits !== undefined ? ` MillionVerifier credits left: ${m.credits}.` : ""}</p>` : "";
   const err = m.state === "error" || m.state === "nokey" ? ` <b>Problem:</b> ${esc(m.err || "")}` : "";
   return `<div class="banner ${err ? "bad" : "info"}">Checking mailboxes: ${left} left, ${+m.done || 0} done, ${plural(bad, "dead one")} and ${risky} risky so far, both kept out of sending. The sender does about 40 every 5 minutes.${err}</div>`;
 }
@@ -15145,16 +15148,16 @@ function orLeadsTab() {
       <select id="or-bulk-camp" aria-label="Campaign">${camps.length ? opt(camps.map(c => [c.id, c.name]), "") : `<option value="">No campaign yet</option>`}</select><button class="btn sm primary" data-oa="bulk-camp" ${camps.length ? "" : "disabled"}>Add to campaign</button>
       <select id="or-bulk-st" aria-label="Status">${opt(OR_STATUS, "")}</select><button class="btn sm" data-oa="bulk-st">Set status</button>
       <button class="btn sm" data-oa="bulk-out">Take out of campaign</button><button class="btn sm danger" data-oa="bulk-del">${OR.sure === "bulk-del" ? "Tap again to delete" : "Delete"}</button><button class="btn sm ghost" data-oa="sel-none">Clear</button></span></div>` : "";
-  const issueN = OR.leads.filter(orHard).length, checking = OR.leads.filter(l => l.chk === 0).length;
+  const issueN = OR.leads.filter(l => orHard(l) && !orJunk(l)).length, junkN = OR.leads.filter(orJunk).length, checking = OR.leads.filter(l => l.chk === 0).length;
   return `<section class="panel flush">
-    <div class="panel-h"><h2>Leads <span class="count">${list.length} of ${OR.leads.length}</span></h2><div class="row"><button class="btn sm" data-oa="mv-check">${OR.sure === "mv-check" ? `Tap again: check ${plural(orMvTodo().length, "mailbox", "mailboxes")}` : "Check mailboxes"}</button><button class="btn sm" data-oa="export-leads">Export CSV</button><button class="btn sm primary" data-oa="upload">Upload leads</button></div></div>
+    <div class="panel-h"><h2>Leads <span class="count">${list.length} of ${OR.lf.issue === "junk" || OR.lf.issue === "mv_bad" || OR.lf.issue === "mv_risky" ? junkN + " in the junk box" : OR.leads.length - junkN}</span></h2><div class="row"><button class="btn sm" data-oa="mv-check">${OR.sure === "mv-check" ? `Tap again: check ${plural(orMvTodo().length, "mailbox", "mailboxes")}` : "Check mailboxes"}</button><button class="btn sm" data-oa="export-leads">Export CSV</button><button class="btn sm primary" data-oa="upload">Upload leads</button></div></div>
     ${orMvLine()}
     <div class="pad row" style="flex-wrap:wrap">
       <input type="search" id="or-q" placeholder="Search business, contact, email, city" value="${esc(f.q)}" style="min-width:220px;flex:1">
       <select id="or-f-st" aria-label="Status">${opt([["all", "All statuses"], ["active", "Being emailed"]].concat(OR_STATUS), f.st)}</select>
       <select id="or-f-camp" aria-label="Campaign">${opt([["all", "All campaigns"], ["none", "Not in a campaign"]].concat(OR.camps.map(c => [c.id, c.name])), f.camp)}</select>
       <select id="or-f-type" aria-label="Type">${opt([["all", "All types"]].concat(OR_TYPES.map(x => [x, x])), f.type)}</select>
-      <select id="or-f-issue" aria-label="Problems">${opt([["all", "Any"], ["any", `Can't be emailed (${issueN})`], ["checking", `Being checked (${checking})`]].concat(Object.keys(OR_ISSUE).map(k => [k, OR_ISSUE[k]])), f.issue)}</select>
+      <select id="or-f-issue" aria-label="Problems">${opt([["all", "Any"], ["any", `Can't be emailed (${issueN})`], ["checking", `Being checked (${checking})`], ["junk", `Junk box: dead + risky mailboxes (${junkN})`]].concat(Object.keys(OR_ISSUE).map(k => [k, OR_ISSUE[k]])), f.issue)}</select>
     </div>${bulk ? `<div class="pad">${bulk}</div>` : ""}
     ${shown.length ? `<div class="tablewrap"><table class="t"><thead><tr><th><input type="checkbox" data-oa="sel-all" aria-label="Select all ${list.length}" ${list.length && list.every(l => sel.has(l.id)) ? "checked" : ""}></th><th>Business</th><th>Contact</th><th>Email</th><th>Type</th><th>Status</th><th>Campaign</th><th class="n">Sent</th><th>Last sent</th><th>Next email</th></tr></thead><tbody>
       ${shown.map(l => { const c = orCamp(l.campaignId); const iss = (l.issues || []).filter(x => OR_HARD.includes(x)); return `<tr data-oa="open-lead" data-id="${esc(l.id)}" style="cursor:pointer"><td><input type="checkbox" data-oa="sel" data-id="${esc(l.id)}" ${sel.has(l.id) ? "checked" : ""} aria-label="Select"></td>
@@ -15274,7 +15277,7 @@ async function orImpSave(btn) {
 
 // ---- Campaigns ----
 function orCampStats(c) {
-  const ls = OR.leads.filter(l => l.campaignId === c.id), ms = OR.msgs.filter(m => m.campaignId === c.id), rs = OR.reps.filter(r => r.campaignId === c.id);
+  const ls = OR.leads.filter(l => l.campaignId === c.id && !orJunk(l)), ms = OR.msgs.filter(m => m.campaignId === c.id), rs = OR.reps.filter(r => r.campaignId === c.id);
   const human = rs.filter(r => !["bounce", "ooo", "auto"].includes(r.type));
   return { leads: ls.length, contacted: ls.filter(l => (+l.sent || 0) > 0).length, sent: ms.filter(m => m.status === "sent").length, waiting: ms.filter(m => m.status === "draft" || m.status === "approved").length,
     replies: human.length, positive: rs.filter(r => ["interested", "quote", "later"].includes(r.type)).length, quotes: rs.filter(r => r.type === "quote").length, bounces: rs.filter(r => r.type === "bounce").length, unsubs: rs.filter(r => r.type === "unsub").length, ls };
