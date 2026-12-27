@@ -12022,7 +12022,8 @@ const tiCap = (q) => { const w = tiW(q); return w[0].toUpperCase() + w.slice(1);
 let TI = null; // the text box: { q (the editor copy it's for), qid, ready, err, body, sig, file (the picture), url (to show it) }
 // keys of links from before (none are made now), pictures being made, deleted invoices, and pictures put up for Quo
 const tiKeys = {}, tiBusy = {}, tiGone = new Set(), tiPicKeys = {};
-["ti-body", "ti-phone"].forEach(id => LIVE_IDS.add(id)); // (typing a text isn't an unsaved change to the invoice)
+["ti-body", "ti-phone", "ti-rv-on"].forEach(id => LIVE_IDS.add(id)); // (typing a text, or the review tick, isn't an unsaved change to the invoice:
+// the tick counted as one, so Send invoice closed the box as "changed", and opened again the tick was back on, 2026-12-26)
 // who it goes to: the number on their lead (not one marked wrong), else one typed in Bill To
 const tiPhone = (q, l) => (l && !l.phoneBad && leadPhone(l)) || phonesOf((q.billTo || []).join(" ")).find(p => !(l && l.phoneBad && p === leadPhone(l))) || "";
 // what the copy shows: if any of it changes after the box opens, the box asks to start again
@@ -12217,7 +12218,7 @@ EXTRA_ACTS["ti-open"] = async (t) => {
     tiBusy[qid] = true;
     try {
       tiSyncStatus(); if (TI) tiDrop();
-      const snap = tiSnap(q), mine = TI = { q, qid, ready: false, err: "", body: tiBody(snap, l), sig: tiSig(snap), file: null, url: "" }; tiRefresh();
+      const snap = tiSnap(q), mine = TI = { q, qid, ready: false, err: "", body: tiBody(snap, l), sig: tiSig(snap), file: null, url: "", rvOff: !!(tiLive(q) || q).rvOff }; tiRefresh();
       try {
         const c = await renderCanvas(1.25, snap), blob = await new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error(`Couldn't make the picture of the ${w}. Try again.`)), "image/png"));
         mine.file = new File([blob], `Get It Clean ${w} ${snap.number || ""}.png`.replace(/ \.png$/, ".png"), { type: "image/png" }); mine.url = URL.createObjectURL(blob); mine.ready = true;
