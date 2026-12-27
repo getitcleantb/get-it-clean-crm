@@ -5735,6 +5735,16 @@ const RC_MODELS = ["gemini-3.5-flash", "gemini-flash-latest", "gemini-2.5-flash"
 // rc.form: the Add expense form (S.money.gen) the photo belongs to. state: reading, read, notreceipt, off, busy, error
 const rc = { form: -1, small: "", state: "", n: 0, filled: false };
 function rcModelList() { let m = ""; try { m = localStorage.getItem("gic-rc-model") || ""; } catch (e) {} return m && RC_MODELS.includes(m) ? [m].concat(RC_MODELS.filter(x => x !== m)) : RC_MODELS.slice(); }
+// AI Logic has two ways to reach Gemini: the Gemini Developer API (paid from a prepaid AI Studio balance once the
+// project has billing) and the Vertex AI Gemini API (paid through the project's Google Cloud billing, which the
+// Cloud credits cover). Each is tried; one that's switched off or out of credit is skipped, and the one that works
+// is remembered on this device. AI_PATH gives the address of a model on each.
+const AI_PATH = { dev: m => "/models/" + m, vertex: m => "/locations/global/publishers/google/models/" + m };
+function aiRoutes() { let w = ""; try { w = localStorage.getItem("gic-ai-route") || ""; } catch (e) {} return w === "vertex" ? ["vertex", "dev"] : ["dev", "vertex"]; }
+function aiUrl(route, m) { const cfg = (window.GIC_CONFIG || {}).firebase || {}; return RC_URL + encodeURIComponent(cfg.projectId) + AI_PATH[route](m) + ":generateContent"; }
+// a way in that can't be used at all right now (no credit left, or not switched on): every model on it would say the same
+const aiNoCredit = (st, txt) => (st === 429 || st === 402) && /prepayment credits|prepaid|billing/i.test(txt);
+const aiSwitchedOff = (st, txt) => st === 403 && /SERVICE_DISABLED|has not been used|is disabled|API_KEY_SERVICE_BLOCKED|are blocked|BILLING_DISABLED|billing/i.test(txt);
 // a photo as a JPEG data URL, no bigger than max pixels on its long side
 function rcJpeg(file, max, q) {
   return new Promise((done, fail) => {
@@ -5771,12 +5781,13 @@ async function rcRead(jpeg) {
   if (!cfg.apiKey || !cfg.projectId) throw Object.assign(new Error("no Firebase settings"), { why: "error" });
   const body = JSON.stringify({ contents: [{ role: "user", parts: [{ inlineData: { mimeType: "image/jpeg", data: jpeg.split(",")[1] } }, { text: RC_PROMPT }] }],
     generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: rcSchema() } });
-  let last = null, busy = false;
-  for (const m of rcModelList()) {
+  let last = null, busy = false, nocredit = false, off = 0;
+  const routes = aiRoutes();
+  for (const route of routes) for (const m of rcModelList()) {
     const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 60000);
     let r, txt = "";
     try {
-      r = await fetch(RC_URL + encodeURIComponent(cfg.projectId) + "/models/" + m + ":generateContent", { method: "POST", signal: ctl.signal, cache: "no-store",
+      r = await fetch(aiUrl(route, m), { method: "POST", signal: ctl.signal, cache: "no-store",
         headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.apiKey, "x-goog-api-client": "gl-js/ fire/11.10.0", "X-Firebase-Appid": cfg.appId || "" }, body });
       txt = await r.text();
     } catch (e) { throw Object.assign(new Error("no connection"), { why: "error" }); } finally { clearTimeout(timer); }
@@ -5784,17 +5795,20 @@ async function rcRead(jpeg) {
       let j = null; try { j = JSON.parse(txt); } catch (e) {}
       const parts = (((j && j.candidates && j.candidates[0]) || {}).content || {}).parts || [];
       const out = parts.map(p => p.text || "").join("").replace(/^\s*```(?:json)?|```\s*$/g, "").trim();
-      try { const x = JSON.parse(out); try { localStorage.setItem("gic-rc-model", m); } catch (e) {} return x; }
+      try { const x = JSON.parse(out); try { localStorage.setItem("gic-rc-model", m); localStorage.setItem("gic-ai-route", route); } catch (e) {} return x; }
       catch (e) { throw Object.assign(new Error("unreadable answer"), { why: "error" }); }
     }
-    if (r.status === 403 && /SERVICE_DISABLED|has not been used|is disabled|API_KEY_SERVICE_BLOCKED|are blocked/i.test(txt)) throw Object.assign(new Error("off"), { why: "off" });
+    // this way in is out of credit or switched off: the other way, and "nocredit" / "off" if neither works
+    if (aiNoCredit(r.status, txt)) { nocredit = true; last = txt; break; }
+    if (aiSwitchedOff(r.status, txt)) { off++; last = txt; break; }
     // too many at once, or Google's model is overloaded right now: the next model, and "busy" if none can take it
     if (r.status === 429 || r.status === 500 || r.status === 503) { busy = true; last = txt; continue; }
     // a model that's retired, or not offered to this project: the next one
     if ((r.status === 404 || r.status === 400) && /not found|is not supported|not available|unknown model|does not exist/i.test(txt)) { last = txt; continue; }
     throw Object.assign(new Error("error " + r.status), { why: "error" });
   }
-  throw Object.assign(new Error((busy ? "busy: " : "no model: ") + String(last || "").slice(0, 120)), { why: busy ? "busy" : "error" });
+  const why = busy ? "busy" : nocredit ? "nocredit" : off >= routes.length ? "off" : "error";
+  throw Object.assign(new Error(why + ": " + String(last || "").slice(0, 120)), { why });
 }
 // what was read, as the form's values
 function rcValues(x) {
@@ -5857,6 +5871,7 @@ function rcBlock() {
     notreceipt: ["Couldn't read a receipt in that photo", "Try another photo, or type it in below. The photo is kept with the expense."],
     off: ["Receipt reading isn't switched on yet", "It's one switch in the Firebase console (AI Logic). Type it in below for now; the photo is kept with the expense."],
     busy: ["Google's reader is busy right now", "Wait a minute and scan it again, or type it in below."],
+    nocredit: ["Google's receipt reader needs its billing set up", "Google stopped the reader until the project's AI billing is set up (Firebase console > AI Logic). Type it in below for now; the photo is kept with the expense."],
     badphoto: ["That photo couldn't be opened", "Try taking it again, or pick a JPG or PNG photo."],
     error: ["Couldn't read it right now", "Check your connection and scan it again, or type it in below. The photo is kept with the expense."]
   }[rc.state] || ["", ""];
@@ -15441,12 +15456,12 @@ function orTplRead() {
 // AI in the browser: Gemini through Firebase AI Logic (the same as the receipt scanner), no extra key
 async function orAI(prompt) {
   const cfg = (window.GIC_CONFIG || {}).firebase || {}; let last = "";
-  for (const m of (typeof RC_MODELS !== "undefined" ? RC_MODELS : ["gemini-2.5-flash"])) {
-    const r = await fetch("https://firebasevertexai.googleapis.com/v1beta/projects/" + encodeURIComponent(cfg.projectId) + "/models/" + m + ":generateContent", { method: "POST", cache: "no-store",
+  for (const route of aiRoutes()) for (const m of RC_MODELS) {
+    const r = await fetch(aiUrl(route, m), { method: "POST", cache: "no-store",
       headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.apiKey, "x-goog-api-client": "gl-js/ fire/11.10.0", "X-Firebase-Appid": cfg.appId || "" },
       body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.9, responseMimeType: "application/json" } }) });
-    const txt = await r.text(); if (r.ok) { const j = JSON.parse(txt); return JSON.parse((((j.candidates || [])[0] || {}).content || {}).parts.map(p => p.text || "").join("").replace(/^\s*```(json)?|```\s*$/g, "")); }
-    last = r.status + " " + txt.slice(0, 100); if ((r.status === 404 || r.status === 400) && /not found|not supported|not available|does not exist/i.test(txt)) continue; if (r.status === 429 || r.status >= 500) continue;
+    const txt = await r.text(); if (r.ok) { try { localStorage.setItem("gic-ai-route", route); } catch (e) {} const j = JSON.parse(txt); return JSON.parse((((j.candidates || [])[0] || {}).content || {}).parts.map(p => p.text || "").join("").replace(/^\s*```(json)?|```\s*$/g, "")); }
+    last = r.status + " " + txt.slice(0, 100); if (aiNoCredit(r.status, txt) || aiSwitchedOff(r.status, txt)) break; if ((r.status === 404 || r.status === 400) && /not found|not supported|not available|does not exist/i.test(txt)) continue; if (r.status === 429 || r.status >= 500) continue;
     break;
   }
   throw new Error(last || "no answer");
