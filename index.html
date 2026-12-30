@@ -8370,7 +8370,7 @@ function ibGo(id, leadId) {
 // with "Reply STOP to opt out." Blasts only send 8 AM to 8 PM Eastern (Florida's limits), and none in vacation mode.
 const TX_ON = () => STANDALONE && !!window.GIC;
 // 3: appointment reminders and re-clean texts (autotext.js). Texting works with 2; only the automatic texts need 3.
-const TEXT_SENDER_VERSION = 40, TEXT_SENDER_MIN = 2;
+const TEXT_SENDER_VERSION = 41, TEXT_SENDER_MIN = 2;
 const TX_STOP_LINE = "Reply STOP to opt out.";
 const TX_MAX = 1500; // characters in one text (Quo takes 1,600)
 S.texts = []; S.textBlasts = []; S.textRuns = {}; S.textSender = null; S.textOut = {}; S.textKey = null; S.textRulesOk = null;
@@ -10668,13 +10668,15 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
   const fbFirst = (l) => { const n = AP.first(l); return /^(?:(?:Mr|Mrs|Ms|Miss|Dr)\. )?[A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F'\u2019\-]{0,19}$/.test(n) ? n : ""; };
   // When a lead's same-day text goes (Eastern wall time), or "" for none: so many hours after the lead came in (4 unless
   // changed), counted from Text 1 instead when that one went more than half an hour after the lead (a lead in the night
-  // gets Text 1 at 8 AM). None when that lands at 8 PM or later, or on another day (elias, 2026-11-15: "If a lead comes in
-  // after 4 p.m., don't send the 4-hour one. Because then it will be after 8 p.m. and that's too late").
+  // gets Text 1 at 8 AM). When that lands at 8 PM or later it goes at 8 AM the next morning instead (version 41, elias
+  // 2026-12-30: "If it's past the times that we text, just pass it to the next day. First thing in the morning."; before
+  // that it was passed over).
+  const fbMorning = (day) => { let d = AP.addDay(String(day).slice(0, 10), 1); for (let i = 0; i < 3 && AP.quiet(d); i++) d = AP.addDay(d, 1); return d + "T08:00"; };
   function fbSameAt(sw, fb, now, nowW) {
     if (!AP.FB.sameText(sw).trim()) return "";
     const at = Date.parse(fb.at || "") || 0, t = now.getTime(), base = at && t - at <= 30 * 60000 ? at : t;
     const w = wall(new Date(base + AP.FB.sameHrs(sw) * 3600000));
-    return w.slice(0, 10) === nowW.slice(0, 10) && AP.mins(w) < 20 * 60 && w > nowW ? w : "";
+    return w.slice(0, 10) === nowW.slice(0, 10) && AP.mins(w) < 20 * 60 && w > nowW ? w : fbMorning(nowW);
   }
   // the next text for one lead: true when it went, false to stop this run, "" when it was skipped or the series ended
   function fbOne(cfg, st, now, ctx, sw, l0, nowW, slots, note) {
@@ -10707,8 +10709,10 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     if (k === 1 && now.getTime() - Math.max(Date.parse(fb.at || "") || 0, Date.parse(fb.got || "") || 0) > 13 * 3600000 && !fbQuietGap(fb.at, nowW)) return stop("the first text couldn't go out in time");
     const tpl = same ? AP.FB.sameText(sw) : texts[k - 1], ad = AP.FB.ad(Array.isArray(sw.ads) ? sw.ads : AP.FB.ADS, fb.ad), offer = String((ad && ad.offer) || "").trim();
     // a blank text, or one about an offer when the ad has none, is passed over
-    // the same-day one only goes on its own day, and no more than an hour after its time
-    const late = same && (nowW.slice(0, 10) !== String(fb.sdAt || "").slice(0, 10) || AP.mins(nowW) - AP.mins(String(fb.sdAt)) > 60);
+    // the same-day one goes no more than an hour after its time, or, when it couldn't go then (8 PM came first), in the
+    // hour after 8 AM the next morning (version 41)
+    const sdA = String(fb.sdAt || ""), inHour = (x) => /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(x) && nowW >= x && (Date.parse(nowW + ":00Z") - Date.parse(x + ":00Z")) <= 3600000;
+    const late = same && !inHour(sdA) && !(sdA && inHour(fbMorning(sdA)));
     const skip = late || !tpl.trim() || (/\{offer\}/.test(tpl) && !offer);
     if (!skip) {
       const tm = /\{times\}/.test(tpl) ? slots() : null;
@@ -10726,7 +10730,7 @@ function textSender(PROJECT, VERSION, fsKit, SITE) {
     if (same) { const nx = String(fb.sdNext || ""); set(Object.assign({ sd: skip ? "skipped" : "sent", next: nx }, skip ? {} : { sdSent: now.toISOString() }, nx ? {} : { done: true })); return skip ? "" : true; }
     const hm = fb.hm || AP.FB.hm(nowW), next = AP.FB.nextAt(nowW, k, sw, hm);
     // after Text 1 comes the same-day text, when there's room for it today; the next numbered one waits behind it
-    const sd = k === 1 && !skip && !fb.sd ? fbSameAt(sw, fb, now, nowW) : "";
+    const sd0 = k === 1 && !skip && !fb.sd ? fbSameAt(sw, fb, now, nowW) : "", sd = sd0 && next && sd0 >= next ? "" : sd0;
     set(Object.assign({ n: k, last: now.toISOString(), next: sd || next, hm: hm }, sd ? { sd: "due", sdAt: sd, sdNext: next } : {}, fb.first ? {} : { first: now.toISOString() }, next || sd ? {} : { done: true }));
     return skip ? "" : true;
   }
@@ -13358,9 +13362,9 @@ if (FB_ON()) {
         <div class="row"><input type="password" id="fb-key" placeholder="${c.has ? `Saved key ending in ${esc(c.last4)}` : "Paste the key"}" autocomplete="off" spellcheck="false" style="flex:1 1 240px" aria-label="Facebook key"><button class="btn primary" data-act="fb-key-save">Save</button>${c.has ? `<button class="btn ghost" data-act="fb-key-del">Remove</button>` : ""}</div>`)}
       ${step(2, "Get told about each new lead", `<p class="note">Every new Facebook lead sends a notification to your phone: who it is, what they want cleaned and the city. Turn that on or off in Settings > Notifications. The lead is on Today under New leads, and tapping the notification opens it.</p>`)}
       ${step(3, "Follow-up texts", `<div id="fb-sw-box">${fbSwitchHTML()}</div>
-        <p class="note">While it's on, a new Facebook lead gets Text 1 after the wait you set on it (10 minutes after they fill in the form unless you change it, and never sooner than 5 minutes after the lead shows up here), so you can call them first. One more goes the same day, so many hours after the lead comes in (4 unless you change it), unless that would be 8 PM or later. Text 1 can go until 10 PM, so a lead at 9 PM still gets it that evening; one that comes in later gets it at 8 AM. The same-day text and the rest go on the days you set, always between 8 AM and 8 PM. If you reach them, log the call result on the lead: anything other than No answer or Left voicemail stops the texts. They also stop for good as soon as they text back anything at all, text STOP, get an estimate or job booked, are moved past Contacted (Lost included) or marked do not contact, or you tap Stop these texts on the lead. Vacation mode holds them, and none go on Christmas Eve or Christmas Day. Only leads that come in while it's on get them, and someone who's already in your CRM gets none.</p>
+        <p class="note">While it's on, a new Facebook lead gets Text 1 after the wait you set on it (10 minutes after they fill in the form unless you change it, and never sooner than 5 minutes after the lead shows up here), so you can call them first. One more goes the same day, so many hours after the lead comes in (4 unless you change it), or at 8 AM the next morning when that would be 8 PM or later. Text 1 can go until 10 PM, so a lead at 9 PM still gets it that evening; one that comes in later gets it at 8 AM. The same-day text and the rest go on the days you set, always between 8 AM and 8 PM. If you reach them, log the call result on the lead: anything other than No answer or Left voicemail stops the texts. They also stop for good as soon as they text back anything at all, text STOP, get an estimate or job booked, are moved past Contacted (Lost included) or marked do not contact, or you tap Stop these texts on the lead. Vacation mode holds them, and none go on Christmas Eve or Christmas Day. Only leads that come in while it's on get them, and someone who's already in your CRM gets none.</p>
         <p class="note">Words that fill themselves in: <b>{greeting}</b> Good morning, afternoon or evening · <b>{first}</b> their first name · <b>{source}</b> Facebook or Instagram, whichever they answered on · <b>{service}</b> what they asked for · <b>{offer}</b> the offer on the ad they answered · <b>{times}</b> your next three open estimate times from Google Calendar. A blank text is skipped, and so is one with {offer} when the ad isn't on the list below.</p>
-        ${texts.map((t, i) => `<div class="tpl"><div class="row spread"><b>Text ${i + 1}</b>${i === 0 ? `<label class="row note">Minutes after the form <input type="number" data-fbw min="0" max="120" step="1" value="${esc(fbWaitMin())}" style="width:84px" aria-label="Minutes Text 1 waits after the form"></label>` : `<label class="row note">Day <input type="number" data-fbd min="1" max="365" step="1" value="${esc(days[i])}" style="width:84px" aria-label="Day Text ${i + 1} goes"></label>`}</div><textarea data-fbt rows="${t.length > 170 ? 4 : 3}" aria-label="Text ${i + 1}">${esc(t)}</textarea></div>${i === 0 ? `<div class="tpl"><div class="row spread"><b>Same day</b><label class="row note">Hours after the lead comes in <input type="number" data-fbsh min="1" max="8" step="1" value="${esc(fbSameHrs())}" style="width:84px" aria-label="Hours after the lead comes in that the same-day text goes"></label></div><textarea data-fbs rows="3" aria-label="Same-day text">${esc(fbSameText())}</textarea><p class="note">One more text the same day as Text 1. It's passed over when its time would be 8 PM or later (with 4 hours, a lead that comes in after 4 PM gets none), and when it's left blank.</p></div><div class="tpl"><div id="fb-mc-sw">${fbMcSwHTML()}</div><textarea data-fbm rows="3" aria-label="Text after a missed call">${esc(fbMissedText())}</textarea><p class="note">While this is on, logging No answer or Left voicemail on a Facebook or Instagram lead sends them this text right away, once a day at most. If their Text 1 hasn't gone yet, Text 1 goes right then instead, so they don't get two hellos. None goes when they've ever texted you, are marked do not contact or texted STOP, outside 8 AM to 10 PM, or while vacation mode is on. Undo on the call result stops it if it hasn't gone yet.</p></div>` : ""}`).join("")}
+        ${texts.map((t, i) => `<div class="tpl"><div class="row spread"><b>Text ${i + 1}</b>${i === 0 ? `<label class="row note">Minutes after the form <input type="number" data-fbw min="0" max="120" step="1" value="${esc(fbWaitMin())}" style="width:84px" aria-label="Minutes Text 1 waits after the form"></label>` : `<label class="row note">Day <input type="number" data-fbd min="1" max="365" step="1" value="${esc(days[i])}" style="width:84px" aria-label="Day Text ${i + 1} goes"></label>`}</div><textarea data-fbt rows="${t.length > 170 ? 4 : 3}" aria-label="Text ${i + 1}">${esc(t)}</textarea></div>${i === 0 ? `<div class="tpl"><div class="row spread"><b>Same day</b><label class="row note">Hours after the lead comes in <input type="number" data-fbsh min="1" max="8" step="1" value="${esc(fbSameHrs())}" style="width:84px" aria-label="Hours after the lead comes in that the same-day text goes"></label></div><textarea data-fbs rows="3" aria-label="Same-day text">${esc(fbSameText())}</textarea><p class="note">One more text the same day as Text 1. When its time would be 8 PM or later (with 4 hours, a lead that comes in after 4 PM), it goes at 8 AM the next morning instead. It's passed over when it's left blank.</p></div><div class="tpl"><div id="fb-mc-sw">${fbMcSwHTML()}</div><textarea data-fbm rows="3" aria-label="Text after a missed call">${esc(fbMissedText())}</textarea><p class="note">While this is on, logging No answer or Left voicemail on a Facebook or Instagram lead sends them this text right away, once a day at most. If their Text 1 hasn't gone yet, Text 1 goes right then instead, so they don't get two hellos. None goes when they've ever texted you, are marked do not contact or texted STOP, outside 8 AM to 10 PM, or while vacation mode is on. Undo on the call result stops it if it hasn't gone yet.</p></div>` : ""}`).join("")}
         <h3>Your ads and their offers</h3><p class="note">{offer} and, when the form doesn't say, {service} come from the ad the lead answered. Each row covers every ad whose name starts with those words (or, failing that, has them in it).</p>
         <div id="fb-ads" class="stack">${ads.map(adRow).join("")}</div>
         <div class="row"><button class="btn sm" data-act="fb-ad-add">Add an ad</button></div>
